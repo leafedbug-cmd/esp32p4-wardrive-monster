@@ -37,6 +37,10 @@ static lv_display_t           *s_disp;
 static lv_obj_t *s_lbl_wifi, *s_lbl_ble, *s_lbl_sweep, *s_lbl_gps,
                 *s_lbl_sd, *s_lbl_time, *s_lbl_file, *s_btn_lbl;
 
+/* Right-hand "LIVE" column: newest discoveries + a tiny activity readout. */
+static lv_obj_t *s_lbl_feed, *s_lbl_act;
+static uint32_t  s_feed_seq = UINT32_MAX;   /* force a first paint */
+
 #define LVGL_BUF_LINES 40
 #define LVGL_TICK_MS   2
 
@@ -127,6 +131,41 @@ static void ui_tick_cb(lv_timer_t *t)
     lv_label_set_text(s_lbl_time, b);
     lv_label_set_text(s_lbl_file, s.running ? s.file : (s.sd_error ? "SD ERROR" : "idle"));
     lv_label_set_text(s_btn_lbl, s.running ? "STOP" : "START");
+
+    /* Live discovery feed. Only rebuild when something new was actually seen,
+     * so a quiet screen costs nothing. */
+    uint32_t seq = wardrive_seq();
+    if (seq != s_feed_seq) {
+        s_feed_seq = seq;
+
+        wardrive_dev_t ds[8];
+        size_t n = wardrive_recent(ds, sizeof(ds) / sizeof(ds[0]));
+        char fb[320];
+        size_t off = 0;
+        for (size_t i = 0; i < n && off + 1 < sizeof(fb); ++i) {
+            const wardrive_dev_t *d = &ds[i];
+            const char *nm = d->name[0] ? d->name : (d->is_ble ? "(ble)" : "(hidden)");
+            int w = snprintf(fb + off, sizeof(fb) - off, "%s%c%2u %4d %.12s",
+                             i ? "\n" : "", d->is_ble ? 'B' : 'W',
+                             (unsigned)d->channel, (int)d->rssi, nm);
+            if (w < 0) break;
+            off += (size_t)w;
+            if (off >= sizeof(fb)) { off = sizeof(fb) - 1; break; }  /* truncated */
+        }
+        if (off == 0) snprintf(fb, sizeof(fb), "scanning...");
+        lv_label_set_text(s_lbl_feed, fb);
+    }
+
+    /* Compact activity line: new finds over the last few sweeps. */
+    uint8_t act[6];
+    size_t an = wardrive_activity(act, sizeof(act) / sizeof(act[0]));
+    char ab[48];
+    size_t ao = snprintf(ab, sizeof(ab), "sweep +");
+    for (size_t i = 0; i < an && ao < sizeof(ab); ++i) {
+        ao += snprintf(ab + ao, sizeof(ab) - ao, "%u ", (unsigned)act[i]);
+    }
+    if (an == 0) snprintf(ab, sizeof(ab), "sweep +0");
+    lv_label_set_text(s_lbl_act, ab);
 }
 
 static lv_obj_t *mk_label(lv_obj_t *parent, int y)
@@ -186,6 +225,38 @@ static void build_ui(void)
     s_lbl_time  = mk_label(panel, y + 5 * dy);
     s_lbl_file  = mk_label(panel, y + 6 * dy);
     lv_obj_set_style_text_color(s_lbl_file, lv_color_hex(0x00ffff), 0);
+
+    /* ---- LIVE column: scrolling list of the newest radios seen ---- */
+    lv_obj_t *live = lv_obj_create(scr);
+    lv_obj_remove_flag(live, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(live, 134, 220);
+    lv_obj_align(live, LV_ALIGN_TOP_LEFT, 334, 56);
+    lv_obj_set_style_bg_color(live, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(live, LV_OPA_60, 0);
+    lv_obj_set_style_border_color(live, lv_color_hex(0x00ffff), 0);
+    lv_obj_set_style_border_width(live, 2, 0);
+    lv_obj_set_style_radius(live, 0, 0);
+    lv_obj_set_style_pad_all(live, 6, 0);
+
+    lv_obj_t *live_hdr = lv_label_create(live);
+    lv_obj_set_style_text_font(live_hdr, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(live_hdr, lv_color_hex(0xff00ff), 0);
+    lv_obj_align(live_hdr, LV_ALIGN_TOP_LEFT, 0, 0);
+    lv_label_set_text(live_hdr, "LIVE FEED");
+
+    s_lbl_feed = lv_label_create(live);
+    lv_obj_set_style_text_font(s_lbl_feed, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(s_lbl_feed, lv_color_hex(0x00ff41), 0);
+    lv_label_set_long_mode(s_lbl_feed, LV_LABEL_LONG_CLIP);
+    lv_obj_set_width(s_lbl_feed, 122);
+    lv_obj_align(s_lbl_feed, LV_ALIGN_TOP_LEFT, 0, 22);
+    lv_label_set_text(s_lbl_feed, "scanning...");
+
+    s_lbl_act = lv_label_create(scr);
+    lv_obj_set_style_text_font(s_lbl_act, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(s_lbl_act, lv_color_hex(0x00ffff), 0);
+    lv_obj_align(s_lbl_act, LV_ALIGN_TOP_LEFT, 334, 282);
+    lv_label_set_text(s_lbl_act, "sweep +0");
 
     /* Cyberpunk Button */
     lv_obj_t *btn = lv_button_create(scr);

@@ -48,6 +48,41 @@ esp_err_t wardrive_log_ble(const uint8_t addr[6], const char *name, int8_t rssi)
 /* Call once per completed Wi-Fi channel sweep, for the stats counter. */
 void wardrive_note_sweep(void);
 
+/* ---- Live feed for the UI ---------------------------------------------- */
+
+#define WARDRIVE_NAME_LEN   33
+#define WARDRIVE_FEED_MAX   24   /* most recent discoveries kept for display */
+#define WARDRIVE_ACT_MAX    48   /* sweeps of activity history for the graph */
+#define WARDRIVE_RSSI_BINS  6    /* -40,-50,-60,-70,-80,weaker               */
+
+typedef struct {
+    uint8_t  addr[6];
+    char     name[WARDRIVE_NAME_LEN];
+    int8_t   rssi;
+    uint8_t  channel;
+    uint8_t  auth;
+    bool     is_ble;
+    uint32_t t_s;        /* seconds since logging started */
+} wardrive_dev_t;
+
+/* Copies the most recently discovered radios, newest first. Returns the count
+ * written (<= max). */
+size_t wardrive_recent(wardrive_dev_t *out, size_t max);
+
+/* Bumps every time a new radio is discovered, so the UI can redraw only when
+ * something actually changed. */
+uint32_t wardrive_seq(void);
+
+/* True exactly once per new discovery, so the speaker can chirp on a hit
+ * without polling the whole table. Clears the flag as it reads it. */
+bool wardrive_take_hit(void);
+
+/* New-discoveries-per-sweep history, oldest first, for the activity graph. */
+size_t wardrive_activity(uint8_t *out, size_t max);
+
+/* Signal-strength histogram of everything logged so far. */
+void wardrive_rssi_hist(uint16_t out[WARDRIVE_RSSI_BINS]);
+
 /* Sets the GPS fix that tags every row written from now on. valid=false
  * reverts to zeroed position columns. Thread-safe; the GPS task calls this as
  * fresh fixes arrive. */

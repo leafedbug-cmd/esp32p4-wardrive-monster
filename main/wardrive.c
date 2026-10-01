@@ -36,6 +36,48 @@ static wardrive_stats_t  s_stats;
 static double s_lat, s_lon, s_alt, s_hdop;
 static bool   s_have_fix;
 
+/* Live feed state, all under s_lock. */
+static wardrive_dev_t s_feed[WARDRIVE_FEED_MAX];
+static size_t         s_feed_count;   /* valid entries, newest at index 0 */
+static uint32_t       s_seq;
+static bool           s_hit;
+static uint8_t        s_act[WARDRIVE_ACT_MAX];
+static size_t         s_act_count;
+static uint8_t        s_sweep_new;    /* new finds in the sweep in progress */
+static uint16_t       s_rssi_bins[WARDRIVE_RSSI_BINS];
+
+/* Newest-first insert; the oldest entry falls off the end. */
+static void feed_push(const wardrive_dev_t *d)
+{
+    size_t keep = s_feed_count < WARDRIVE_FEED_MAX ? s_feed_count
+                                                   : WARDRIVE_FEED_MAX - 1;
+    memmove(&s_feed[1], &s_feed[0], keep * sizeof(s_feed[0]));
+    s_feed[0] = *d;
+    if (s_feed_count < WARDRIVE_FEED_MAX) s_feed_count++;
+}
+
+static void act_push(uint8_t n)
+{
+    if (s_act_count < WARDRIVE_ACT_MAX) {
+        s_act[s_act_count++] = n;
+    } else {
+        memmove(&s_act[0], &s_act[1], (WARDRIVE_ACT_MAX - 1) * sizeof(s_act[0]));
+        s_act[WARDRIVE_ACT_MAX - 1] = n;
+    }
+}
+
+static void rssi_bin(int8_t rssi)
+{
+    int idx;
+    if      (rssi >= -40) idx = 0;
+    else if (rssi >= -50) idx = 1;
+    else if (rssi >= -60) idx = 2;
+    else if (rssi >= -70) idx = 3;
+    else if (rssi >= -80) idx = 4;
+    else                  idx = 5;
+    if (s_rssi_bins[idx] < 0xFFFF) s_rssi_bins[idx]++;
+}
+
 static bool lock(void)   { return s_lock && xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE; }
 static void unlock(void) { if (s_lock) xSemaphoreGive(s_lock); }
 
@@ -141,6 +183,12 @@ esp_err_t wardrive_start(void)
     fflush(s_file);
 
     s_seen_count = 0;
+    s_feed_count = 0;
+    s_act_count  = 0;
+    s_sweep_new  = 0;
+    s_seq        = 0;
+    s_hit        = false;
+    memset(s_rssi_bins, 0, sizeof(s_rssi_bins));
     s_start_us   = esp_timer_get_time();
     memset(&s_stats.wifi_unique, 0, sizeof(wardrive_stats_t) - offsetof(wardrive_stats_t, wifi_unique));
     s_stats.running  = true;
@@ -179,7 +227,57 @@ wardrive_stats_t wardrive_get_stats(void)
 
 void wardrive_note_sweep(void)
 {
-    if (lock()) { s_stats.wifi_sweeps++; unlock(); }
+    if (lock()) {
+        s_stats.wifi_sweeps++;
+        act_push(s_sweep_new);
+        s_sweep_new = 0;
+        unlock();
+    }
+}
+
+size_t wardrive_recent(wardrive_dev_t *out, size_t max)
+{
+    size_t n = 0;
+    if (lock()) {
+        n = s_feed_count < max ? s_feed_count : max;
+        memcpy(out, s_feed, n * sizeof(out[0]));
+        unlock();
+    }
+    return n;
+}
+
+uint32_t wardrive_seq(void)
+{
+    uint32_t v = 0;
+    if (lock()) { v = s_seq; unlock(); }
+    return v;
+}
+
+bool wardrive_take_hit(void)
+{
+    bool v = false;
+    if (lock()) { v = s_hit; s_hit = false; unlock(); }
+    return v;
+}
+
+size_t wardrive_activity(uint8_t *out, size_t max)
+{
+    size_t n = 0;
+    if (lock()) {
+        n = s_act_count < max ? s_act_count : max;
+        /* Return the newest `n` samples, still oldest-first. */
+        memcpy(out, &s_act[s_act_count - n], n * sizeof(out[0]));
+        unlock();
+    }
+    return n;
+}
+
+void wardrive_rssi_hist(uint16_t out[WARDRIVE_RSSI_BINS])
+{
+    if (lock()) {
+        memcpy(out, s_rssi_bins, sizeof(s_rssi_bins));
+        unlock();
+    }
 }
 
 void wardrive_set_position(double lat, double lon, double alt_m,
@@ -226,6 +324,21 @@ static esp_err_t write_row(const uint8_t addr[6], const char *name, const char *
         return ESP_FAIL;
     }
     if (is_ble) s_stats.ble_unique++; else s_stats.wifi_unique++;
+
+    /* Feed the live UI: newest discovery first, plus graph inputs. */
+    wardrive_dev_t d = {
+        .rssi = (int8_t)rssi,
+        .channel = (uint8_t)channel,
+        .is_ble = is_ble,
+        .t_s = (uint32_t)((esp_timer_get_time() - s_start_us) / 1000000),
+    };
+    memcpy(d.addr, addr, 6);
+    snprintf(d.name, sizeof(d.name), "%s", (name && *name) ? name : "");
+    feed_push(&d);
+    rssi_bin((int8_t)rssi);
+    if (s_sweep_new < 255) s_sweep_new++;
+    s_seq++;
+    s_hit = true;
 
     /* Flush every so often so a yank of the card loses little. */
     if ((s_stats.wifi_unique + s_stats.ble_unique) % 16 == 0) fflush(s_file);
