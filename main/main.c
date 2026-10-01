@@ -3,6 +3,7 @@
 #include "freertos/task.h"
 
 #include "ble_scan.h"
+#include "board_config.h"
 #include "display.h"
 #include "gps.h"
 #include "sdcard.h"
@@ -40,4 +41,16 @@ void app_main(void)
     if (sdcard_mounted()) wardrive_start();
 
     ESP_LOGI(TAG, "up: scanning Wi-Fi + BLE, logging to %s", SD_MOUNT_POINT);
+
+    /* Periodic summary so a headless run (no screen) is still observable. */
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(10000));
+        wardrive_stats_t s = wardrive_get_stats();
+        ESP_LOGI(TAG, "wifi=%lu ble=%lu seen=%lu sweeps=%lu gps=%s sd_free=%luMB %s",
+                 (unsigned long)s.wifi_unique, (unsigned long)s.ble_unique,
+                 (unsigned long)s.observations, (unsigned long)s.wifi_sweeps,
+                 wardrive_has_fix() ? "fix" : "none",
+                 (unsigned long)sdcard_free_mb(),
+                 s.running ? s.file : "(stopped)");
+    }
 }

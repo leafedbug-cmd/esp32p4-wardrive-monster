@@ -98,8 +98,10 @@ static void mac_str(const uint8_t a[6], char *out)
 static void stamp(char *out, size_t sz)
 {
     uint32_t s = (uint32_t)((esp_timer_get_time() - s_start_us) / 1000000);
-    snprintf(out, sz, "2000-01-01 %02u:%02u:%02u",
-             (s / 3600) % 24, (s / 60) % 60, s % 60);
+    snprintf(out, sz, "2000-01-01 %02lu:%02lu:%02lu",
+             (unsigned long)((s / 3600) % 24),
+             (unsigned long)((s / 60) % 60),
+             (unsigned long)(s % 60));
 }
 
 esp_err_t wardrive_start(void)
