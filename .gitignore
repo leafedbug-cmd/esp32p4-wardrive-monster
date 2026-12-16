@@ -1,5 +1,6 @@
-# ESP-IDF build output
-/build/
+# ESP-IDF & PlatformIO build output
+build/
+.pio/
 sdkconfig
 sdkconfig.old
 *.bin
@@ -7,7 +8,7 @@ sdkconfig.old
 *.map
 
 # Managed components are fetched by the component manager
-/managed_components/
+managed_components/
 dependencies.lock
 
 # Editor / OS cruft

@@ -2,16 +2,19 @@ idf_component_register(
     SRCS
         "main.c"
         "wardrive.c"
-        "wifi_scan.c"
-        "ble_scan.c"
+        "c6_sdio.c"
         "gps.c"
+        "c5_link.c"
+        "nrf_link.c"
         "sdcard.c"
+        "oui.c"
+        "alpr_db.c"
+        "rf_intel.c"
         "display.c"
     INCLUDE_DIRS "."
     REQUIRES
-        esp_wifi
+        esp_timer
         esp_event
-        nvs_flash
         fatfs
         sdmmc
         esp_driver_sdmmc
@@ -20,5 +23,4 @@ idf_component_register(
         esp_driver_uart
         esp_driver_gpio
         esp_lcd
-        bt
 )

@@ -2,7 +2,9 @@
 
 #include <string.h>
 
+#include "esp_hosted.h"
 #include "esp_log.h"
+#include "esp_netif.h"
 #include "esp_wifi.h"           /* esp_wifi_remote provides these on the P4 */
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -61,6 +63,19 @@ esp_err_t wifi_scan_start(void)
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
 
+    int rc = esp_hosted_init();
+    if (rc != 0) {
+        ESP_LOGE(TAG, "esp_hosted_init failed (%d)", rc);
+        return ESP_FAIL;
+    }
+    esp_hosted_coprocessor_fwver_t ver = {0};
+    if (esp_hosted_get_coprocessor_fwversion(&ver) == 0) {
+        ESP_LOGI(TAG, "C6 co-processor esp_hosted v%lu.%lu.%lu",
+                 (unsigned long)ver.major1, (unsigned long)ver.minor1,
+                 (unsigned long)ver.patch1);
+    }
+    esp_netif_create_default_wifi_sta();
+
     wifi_init_config_t ic = WIFI_INIT_CONFIG_DEFAULT();
     err = esp_wifi_init(&ic);              /* brings up the hosted link to the C6 */
     if (err != ESP_OK) {
@@ -68,9 +83,12 @@ esp_err_t wifi_scan_start(void)
                  esp_err_to_name(err));
         return err;
     }
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
-    ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
-    ESP_ERROR_CHECK(esp_wifi_start());
+    if ((err = esp_wifi_set_mode(WIFI_MODE_STA)) != ESP_OK ||
+        (err = esp_wifi_set_storage(WIFI_STORAGE_RAM)) != ESP_OK ||
+        (err = esp_wifi_start()) != ESP_OK) {
+        ESP_LOGE(TAG, "Wi-Fi bring-up failed: %s", esp_err_to_name(err));
+        return err;
+    }
 
     xTaskCreatePinnedToCore(wifi_scan_task, "wifi_scan", 4096, NULL, 4, NULL, 0);
     ESP_LOGI(TAG, "scanning 2.4 GHz band");

@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "esp_hosted_bt_host_stack.h"
 #include "esp_log.h"
 #include "nvs_flash.h"
 #include "wardrive.h"
@@ -18,6 +19,33 @@ static const char *TAG = "ble_scan";
 static void addr_to_msb(const uint8_t le[6], uint8_t out[6])
 {
     for (int i = 0; i < 6; i++) out[i] = le[5 - i];
+}
+
+/* Matter commissionable/commissioned nodes advertise the Matter service UUID
+ * 0xFFF6, either in a 16-bit service-UUID list (AD type 0x02/0x03) or as
+ * service data (AD type 0x16). Scan the AD structures for 0xFFF6, little-
+ * endian on the wire (0xF6 0xFF). */
+#define MATTER_UUID_LO 0xF6
+#define MATTER_UUID_HI 0xFF
+static bool adv_has_matter(const uint8_t *data, uint8_t len)
+{
+    int i = 0;
+    while (i + 1 < len) {
+        uint8_t flen = data[i];
+        if (flen == 0 || i + 1 + flen > len) break;
+        uint8_t type = data[i + 1];
+        const uint8_t *val = &data[i + 2];
+        uint8_t vlen = flen - 1;
+        if (type == 0x02 || type == 0x03) {           /* 16-bit UUID list    */
+            for (int j = 0; j + 1 < vlen; j += 2) {
+                if (val[j] == MATTER_UUID_LO && val[j + 1] == MATTER_UUID_HI) return true;
+            }
+        } else if (type == 0x16 && vlen >= 2) {        /* 16-bit service data */
+            if (val[0] == MATTER_UUID_LO && val[1] == MATTER_UUID_HI) return true;
+        }
+        i += 1 + flen;
+    }
+    return false;
 }
 
 /* Pull a human-readable name out of the advertisement, if present. */
@@ -49,10 +77,12 @@ static int gap_event(struct ble_gap_event *event, void *arg)
     addr_to_msb(event->disc.addr.val, mac);
 
     char name[40] = "";
+    bool matter = false;
     if (event->disc.length_data && event->disc.data) {
         name_from_adv(event->disc.data, event->disc.length_data, name, sizeof(name));
+        matter = adv_has_matter(event->disc.data, event->disc.length_data);
     }
-    wardrive_log_ble(mac, name, event->disc.rssi);
+    wardrive_log_ble(mac, name, event->disc.rssi, matter);
     return 0;
 }
 
@@ -88,7 +118,14 @@ static void host_task(void *param)
 
 esp_err_t ble_scan_start(void)
 {
-    esp_err_t err = nimble_port_init();
+    esp_hosted_bt_host_stack_cfg_t bt = ESP_HOSTED_BT_HOST_STACK_CONFIG_DEFAULT();
+    esp_err_t err = esp_hosted_bt_host_stack_setup(&bt);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "hosted BT binding failed: %s", esp_err_to_name(err));
+        return err;
+    }
+
+    err = nimble_port_init();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "nimble_port_init: %s (C6 slave must expose BT-over-VHCI)",
                  esp_err_to_name(err));

@@ -1,0 +1,428 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 1000" width="1400" height="1000" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arr-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 2 L 8 5 L 1 8 z" fill="#38bdf8" />
+    </marker>
+    <marker id="arr-violet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 2 L 8 5 L 1 8 z" fill="#c084fc" />
+    </marker>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 2 L 8 5 L 1 8 z" fill="#2dd4bf" />
+    </marker>
+    <marker id="arr-magenta" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 2 L 8 5 L 1 8 z" fill="#f472b6" />
+    </marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 2 L 8 5 L 1 8 z" fill="#4ade80" />
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 2 L 8 5 L 1 8 z" fill="#fbbf24" />
+    </marker>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 2 L 8 5 L 1 8 z" fill="#f87171" />
+    </marker>
+    <marker id="arr-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 2 L 8 5 L 1 8 z" fill="#94a3b8" />
+    </marker>
+    <marker id="arr-indigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 2 L 8 5 L 1 8 z" fill="#818cf8" />
+    </marker>
+  </defs>
+
+  <!-- Background -->
+  <rect x="0" y="0" width="1400" height="1000" fill="#070c14" />
+
+  <!-- Title Block -->
+  <rect x="20" y="16" width="1360" height="68" rx="10" fill="#0e1726" stroke="#22324a" stroke-width="1.5" />
+  <text x="38" y="44" font-size="18" font-weight="700" fill="#f1f5f9">ESP32-P4 WARDRIVE MONSTER — CURRENT WIRING SCHEMATIC</text>
+  <text x="38" y="66" font-size="12" fill="#94a3b8">Waveshare ESP32-P4-WIFI6-DEV-KIT (Rev1.2, ESP32-P4NRW32) • Synced with main/board_config.h, display.c, gps.c, c5_link.c, nrf_link.c, c6_sdio.c, sdcard.c</text>
+
+  <!-- Legend -->
+  <g font-size="12" font-weight="600">
+    <rect x="860" y="28" width="90" height="22" rx="4" fill="#0b1320" stroke="#38bdf8" />
+    <text x="905" y="43" text-anchor="middle" fill="#38bdf8">SPI2 LCD</text>
+    <rect x="958" y="28" width="90" height="22" rx="4" fill="#0b1320" stroke="#c084fc" />
+    <text x="1003" y="43" text-anchor="middle" fill="#c084fc">I2C0 Touch</text>
+    <rect x="1056" y="28" width="102" height="22" rx="4" fill="#0b1320" stroke="#2dd4bf" />
+    <text x="1107" y="43" text-anchor="middle" fill="#2dd4bf">C5 UART2</text>
+    <rect x="1166" y="28" width="104" height="22" rx="4" fill="#0b1320" stroke="#f472b6" />
+    <text x="1218" y="43" text-anchor="middle" fill="#f472b6">nRF UART3</text>
+    <rect x="1278" y="28" width="88" height="22" rx="4" fill="#0b1320" stroke="#4ade80" />
+    <text x="1322" y="43" text-anchor="middle" fill="#4ade80">GPS UART1</text>
+
+    <rect x="958" y="55" width="90" height="22" rx="4" fill="#0b1320" stroke="#fbbf24" />
+    <text x="1003" y="70" text-anchor="middle" fill="#fbbf24">3V3 Rail</text>
+    <rect x="1056" y="55" width="102" height="22" rx="4" fill="#0b1320" stroke="#f87171" />
+    <text x="1107" y="70" text-anchor="middle" fill="#f87171">5V Rail</text>
+    <rect x="1166" y="55" width="104" height="22" rx="4" fill="#0b1320" stroke="#94a3b8" />
+    <text x="1218" y="70" text-anchor="middle" fill="#94a3b8">GND</text>
+    <rect x="1278" y="55" width="88" height="22" rx="4" fill="#0b1320" stroke="#818cf8" />
+    <text x="1322" y="70" text-anchor="middle" fill="#818cf8">Onboard</text>
+  </g>
+
+  <!-- ==================== LEFT MODULE: 4.0" DISPLAY ==================== -->
+  <rect x="20" y="98" width="320" height="568" rx="10" fill="#0e1726" stroke="#22324a" stroke-width="1.5" />
+  <rect x="20" y="98" width="320" height="54" rx="10" fill="#132238" />
+  <line x1="20" y1="152" x2="340" y2="152" stroke="#22324a" stroke-width="1" />
+  <text x="36" y="122" font-size="14" font-weight="700" fill="#f1f5f9">4.0&quot; ST7796S + FT6336U Display</text>
+  <text x="36" y="142" font-size="12" fill="#94a3b8">Hosyond / MSP4031 • 14-Pin Header (B5–B18)</text>
+
+  <!-- ==================== CENTER MODULE: ESP32-P4 ==================== -->
+  <rect x="496" y="98" width="380" height="638" rx="12" fill="#0e1726" stroke="#38bdf8" stroke-width="2" />
+  <rect x="496" y="98" width="380" height="54" rx="12" fill="#13263e" />
+  <line x1="496" y1="152" x2="876" y2="152" stroke="#22324a" stroke-width="1" />
+  <text x="686" y="122" text-anchor="middle" font-size="15" font-weight="700" fill="#f8fafc">Waveshare ESP32-P4-WIFI6-DEV-KIT</text>
+  <text x="686" y="142" text-anchor="middle" font-size="12" fill="#94a3b8">Rev1.2 • P4NRW32 • 40-Pin P6 / HAT Q5–R24</text>
+
+  <!-- P4 Internal Summary Box -->
+  <rect x="512" y="616" width="188" height="104" rx="8" fill="#09101c" stroke="#22324a" stroke-width="1" />
+  <text x="524" y="638" font-size="12" font-weight="700" fill="#f1f5f9">ESP32-P4NRW32 Core</text>
+  <text x="524" y="658" font-size="12" fill="#94a3b8">32 MB PSRAM • 16 MB Flash</text>
+  <text x="524" y="678" font-size="12" fill="#94a3b8">SPI2 40 MHz • I2C0 400 kHz</text>
+  <text x="524" y="698" font-size="12" fill="#94a3b8">UART1/2/3 • SDMMC 0 &amp; 1</text>
+
+  <!-- ==================== RIGHT MODULE 1: XIAO ESP32-C5 ==================== -->
+  <rect x="1032" y="98" width="348" height="210" rx="10" fill="#0e1726" stroke="#22324a" stroke-width="1.5" />
+  <rect x="1032" y="98" width="348" height="52" rx="10" fill="#10292d" />
+  <line x1="1032" y1="150" x2="1380" y2="150" stroke="#22324a" stroke-width="1" />
+  <text x="1048" y="120" font-size="14" font-weight="700" fill="#f1f5f9">Seeed XIAO ESP32-C5</text>
+  <text x="1048" y="140" font-size="12" fill="#94a3b8">5 GHz Wi-Fi 6 + 802.15.4 + BLE • UART2</text>
+  <text x="1048" y="298" font-size="12" fill="#fbbf24">Pull M2–N2 5V shunt before USB-C flash; U.FL ant req.</text>
+
+  <!-- ==================== RIGHT MODULE 2: PRO MICRO nRF52840 ==================== -->
+  <rect x="1032" y="318" width="348" height="212" rx="10" fill="#0e1726" stroke="#22324a" stroke-width="1.5" />
+  <rect x="1032" y="318" width="348" height="52" rx="10" fill="#29172a" />
+  <line x1="1032" y1="370" x2="1380" y2="370" stroke="#22324a" stroke-width="1" />
+  <text x="1048" y="340" font-size="14" font-weight="700" fill="#f1f5f9">Pro Micro nRF52840 (nice!nano)</text>
+  <text x="1048" y="360" font-size="12" fill="#94a3b8">BLE 5.0 Dual-PHY (1M/Coded) + 255B Ext • UART3</text>
+  <text x="1048" y="518" font-size="12" fill="#f472b6">FW: 017(P0.17)=TX, 006=RX • P4 7-pin auto-lock</text>
+
+  <!-- ==================== RIGHT MODULE 3: NMEA GPS ==================== -->
+  <rect x="1032" y="542" width="348" height="194" rx="10" fill="#0e1726" stroke="#22324a" stroke-width="1.5" />
+  <rect x="1032" y="542" width="348" height="52" rx="10" fill="#12291f" />
+  <line x1="1032" y1="594" x2="1380" y2="594" stroke="#22324a" stroke-width="1" />
+  <text x="1048" y="564" font-size="14" font-weight="700" fill="#f1f5f9">NMEA GPS (NEO-6M / 7M / 8M)</text>
+  <text x="1048" y="584" font-size="12" fill="#94a3b8">9600 bps NMEA GGA/RMC • HAT G20–G23 • UART1</text>
+
+  <!-- ==================== LEFT WIRES: DISPLAY <-> P4 (14 PINS) ==================== -->
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">
+    <!-- Row 1: Pin 1 VCC -->
+    <text x="34" y="180" fill="#e2e8f0">1 VCC</text>
+    <rect x="276" y="165" width="52" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="302" y="180" text-anchor="middle" font-weight="700" fill="#fbbf24">B5</text>
+    <path d="M 340 176 L 496 176" fill="none" stroke="#fbbf24" stroke-width="2.4" marker-start="url(#arr-amber)" />
+    <rect x="368" y="165" width="100" height="22" rx="4" fill="#0e1726" stroke="#fbbf24" />
+    <text x="418" y="180" text-anchor="middle" font-weight="700" fill="#fbbf24">3V3 ONLY</text>
+    <rect x="506" y="165" width="166" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="514" y="180" font-weight="700" fill="#fbbf24">3V3 • Q5 / Pin 1</text>
+
+    <!-- Row 2: Pin 2 GND -->
+    <text x="34" y="214" fill="#e2e8f0">2 GND</text>
+    <rect x="276" y="199" width="52" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="302" y="214" text-anchor="middle" font-weight="700" fill="#94a3b8">B6</text>
+    <path d="M 340 210 L 496 210" fill="none" stroke="#94a3b8" stroke-width="2.4" />
+    <rect x="382" y="199" width="72" height="22" rx="4" fill="#0e1726" stroke="#94a3b8" />
+    <text x="418" y="214" text-anchor="middle" font-weight="700" fill="#94a3b8">GND</text>
+    <rect x="506" y="199" width="166" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="514" y="214" font-weight="700" fill="#94a3b8">GND • R7 / Pin 6</text>
+
+    <!-- Row 3: Pin 3 LCD_CS -->
+    <text x="34" y="248" fill="#e2e8f0">3 LCD_CS</text>
+    <rect x="276" y="233" width="52" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="302" y="248" text-anchor="middle" font-weight="700" fill="#38bdf8">B7</text>
+    <path d="M 340 244 L 496 244" fill="none" stroke="#38bdf8" stroke-width="2.4" marker-start="url(#arr-cyan)" />
+    <rect x="368" y="233" width="100" height="22" rx="4" fill="#0e1726" stroke="#38bdf8" />
+    <text x="418" y="248" text-anchor="middle" font-weight="700" fill="#38bdf8">SPI2 CS</text>
+    <rect x="506" y="233" width="166" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="514" y="248" font-weight="700" fill="#38bdf8">GPIO5 • R12 / P16</text>
+
+    <!-- Row 4: Pin 4 LCD_RST -->
+    <text x="34" y="282" fill="#e2e8f0">4 LCD_RST</text>
+    <rect x="276" y="267" width="52" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="302" y="282" text-anchor="middle" font-weight="700" fill="#38bdf8">B8</text>
+    <path d="M 340 278 L 496 278" fill="none" stroke="#38bdf8" stroke-width="2.4" marker-start="url(#arr-cyan)" />
+    <rect x="368" y="267" width="100" height="22" rx="4" fill="#0e1726" stroke="#38bdf8" />
+    <text x="418" y="282" text-anchor="middle" font-weight="700" fill="#38bdf8">LCD RST</text>
+    <rect x="506" y="267" width="166" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="514" y="282" font-weight="700" fill="#38bdf8">GPIO21 • Q10 / P11</text>
+
+    <!-- Row 5: Pin 5 LCD_RS/DC -->
+    <text x="34" y="316" fill="#e2e8f0">5 LCD_RS (DC)</text>
+    <rect x="276" y="301" width="52" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="302" y="316" text-anchor="middle" font-weight="700" fill="#38bdf8">B9</text>
+    <path d="M 340 312 L 496 312" fill="none" stroke="#38bdf8" stroke-width="2.4" marker-start="url(#arr-cyan)" />
+    <rect x="368" y="301" width="100" height="22" rx="4" fill="#0e1726" stroke="#38bdf8" />
+    <text x="418" y="316" text-anchor="middle" font-weight="700" fill="#38bdf8">LCD DC</text>
+    <rect x="506" y="301" width="166" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="514" y="316" font-weight="700" fill="#38bdf8">GPIO20 • Q11 / P13</text>
+
+    <!-- Row 6: Pin 6 SDI(MOSI) -->
+    <text x="34" y="350" fill="#e2e8f0">6 SDI (MOSI)</text>
+    <rect x="276" y="335" width="52" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="302" y="350" text-anchor="middle" font-weight="700" fill="#38bdf8">B10</text>
+    <path d="M 340 346 L 496 346" fill="none" stroke="#38bdf8" stroke-width="2.4" marker-start="url(#arr-cyan)" />
+    <rect x="368" y="335" width="100" height="22" rx="4" fill="#0e1726" stroke="#38bdf8" />
+    <text x="418" y="350" text-anchor="middle" font-weight="700" fill="#38bdf8">SPI2 MOSI</text>
+    <rect x="506" y="335" width="166" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="514" y="350" font-weight="700" fill="#38bdf8">GPIO3 • Q14 / P19</text>
+
+    <!-- Row 7: Pin 7 SCK -->
+    <text x="34" y="384" fill="#e2e8f0">7 SCK</text>
+    <rect x="276" y="369" width="52" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="302" y="384" text-anchor="middle" font-weight="700" fill="#38bdf8">B11</text>
+    <path d="M 340 380 L 496 380" fill="none" stroke="#38bdf8" stroke-width="2.4" marker-start="url(#arr-cyan)" />
+    <rect x="368" y="369" width="100" height="22" rx="4" fill="#0e1726" stroke="#38bdf8" />
+    <text x="418" y="384" text-anchor="middle" font-weight="700" fill="#38bdf8">SPI2 40M</text>
+    <rect x="506" y="369" width="166" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="514" y="384" font-weight="700" fill="#38bdf8">GPIO2 • Q15 / P21</text>
+
+    <!-- Row 8: Pin 8 LED (BL) -->
+    <text x="34" y="418" fill="#e2e8f0">8 LED (BL)</text>
+    <rect x="276" y="403" width="52" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="302" y="418" text-anchor="middle" font-weight="700" fill="#38bdf8">B12</text>
+    <path d="M 340 414 L 496 414" fill="none" stroke="#38bdf8" stroke-width="2.4" marker-start="url(#arr-cyan)" />
+    <rect x="368" y="403" width="100" height="22" rx="4" fill="#0e1726" stroke="#38bdf8" />
+    <text x="418" y="418" text-anchor="middle" font-weight="700" fill="#38bdf8">BACKLIGHT</text>
+    <rect x="506" y="403" width="166" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="514" y="418" font-weight="700" fill="#38bdf8">GPIO22 • R10 / P12</text>
+
+    <!-- Row 9: Pin 9 SDO(MISO) -->
+    <text x="34" y="452" fill="#e2e8f0">9 SDO (MISO)</text>
+    <rect x="276" y="437" width="52" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="302" y="452" text-anchor="middle" font-weight="700" fill="#38bdf8">B13</text>
+    <path d="M 340 448 L 496 448" fill="none" stroke="#38bdf8" stroke-width="2.4" marker-end="url(#arr-cyan)" />
+    <rect x="368" y="437" width="100" height="22" rx="4" fill="#0e1726" stroke="#38bdf8" />
+    <text x="418" y="452" text-anchor="middle" font-weight="700" fill="#38bdf8">SPI2 MISO</text>
+    <rect x="506" y="437" width="166" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="514" y="452" font-weight="700" fill="#38bdf8">GPIO4 • R13 / P18</text>
+
+    <!-- Row 10: Pin 10 CTP_SCL -->
+    <text x="34" y="486" fill="#e2e8f0">10 CTP_SCL</text>
+    <rect x="276" y="471" width="52" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="302" y="486" text-anchor="middle" font-weight="700" fill="#c084fc">B14</text>
+    <path d="M 340 482 L 496 482" fill="none" stroke="#c084fc" stroke-width="2.4" marker-start="url(#arr-violet)" />
+    <rect x="368" y="471" width="100" height="22" rx="4" fill="#0e1726" stroke="#c084fc" />
+    <text x="418" y="486" text-anchor="middle" font-weight="700" fill="#c084fc">I2C0 SCL</text>
+    <rect x="506" y="471" width="166" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="514" y="486" font-weight="700" fill="#c084fc">GPIO8 • Q7 / Pin 5</text>
+
+    <!-- Row 11: Pin 11 CTP_RST -->
+    <text x="34" y="520" fill="#e2e8f0">11 CTP_RST</text>
+    <rect x="276" y="505" width="52" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="302" y="520" text-anchor="middle" font-weight="700" fill="#c084fc">B15</text>
+    <path d="M 340 516 L 496 516" fill="none" stroke="#c084fc" stroke-width="2.4" marker-start="url(#arr-violet)" />
+    <rect x="368" y="505" width="100" height="22" rx="4" fill="#0e1726" stroke="#c084fc" />
+    <text x="418" y="520" text-anchor="middle" font-weight="700" fill="#c084fc">TOUCH RST</text>
+    <rect x="506" y="505" width="166" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="514" y="520" font-weight="700" fill="#c084fc">GPIO46 • R22 / P36</text>
+
+    <!-- Row 12: Pin 12 CTP_SDA -->
+    <text x="34" y="554" fill="#e2e8f0">12 CTP_SDA</text>
+    <rect x="276" y="539" width="52" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="302" y="554" text-anchor="middle" font-weight="700" fill="#c084fc">B16</text>
+    <path d="M 340 550 L 496 550" fill="none" stroke="#c084fc" stroke-width="2.4" marker-start="url(#arr-violet)" marker-end="url(#arr-violet)" />
+    <rect x="368" y="539" width="100" height="22" rx="4" fill="#0e1726" stroke="#c084fc" />
+    <text x="418" y="554" text-anchor="middle" font-weight="700" fill="#c084fc">I2C0 0x38</text>
+    <rect x="506" y="539" width="166" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="514" y="554" font-weight="700" fill="#c084fc">GPIO7 • Q6 / Pin 3</text>
+
+    <!-- Row 13: Pin 13 CTP_INT -->
+    <text x="34" y="588" fill="#e2e8f0">13 CTP_INT</text>
+    <rect x="276" y="573" width="52" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="302" y="588" text-anchor="middle" font-weight="700" fill="#c084fc">B17</text>
+    <path d="M 340 584 L 496 584" fill="none" stroke="#c084fc" stroke-width="2.4" marker-end="url(#arr-violet)" />
+    <rect x="368" y="573" width="100" height="22" rx="4" fill="#0e1726" stroke="#c084fc" />
+    <text x="418" y="588" text-anchor="middle" font-weight="700" fill="#c084fc">TOUCH INT</text>
+    <rect x="506" y="573" width="166" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="514" y="588" font-weight="700" fill="#c084fc">GPIO23 • Q8 / Pin 7</text>
+
+    <!-- Row 14: Pin 14 SD_CS (NC) -->
+    <text x="34" y="622" fill="#94a3b8">14 SD_CS</text>
+    <rect x="276" y="607" width="52" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="302" y="622" text-anchor="middle" font-weight="700" fill="#94a3b8">B18</text>
+    <line x1="340" y1="618" x2="378" y2="618" stroke="#64748b" stroke-width="2" stroke-dasharray="4 3" />
+    <text x="386" y="622" fill="#94a3b8">NC (Leave Open)</text>
+  </g>
+
+  <!-- ==================== RIGHT WIRES: P4 <-> XIAO C5 / nRF52840 / GPS ==================== -->
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">
+    <!-- XIAO C5: 5V via Shunt M2-N2 -->
+    <rect x="714" y="161" width="152" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="790" y="176" text-anchor="middle" font-weight="700" fill="#f87171">5V • R5 / Pin 2</text>
+    <path d="M 876 172 L 1032 172" fill="none" stroke="#f87171" stroke-width="2.4" marker-end="url(#arr-red)" />
+    <rect x="896" y="161" width="116" height="22" rx="4" fill="#0e1726" stroke="#f87171" />
+    <text x="954" y="176" text-anchor="middle" font-weight="700" fill="#f87171">SHUNT M2–N2</text>
+    <rect x="1044" y="161" width="60" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="1074" y="176" text-anchor="middle" font-weight="700" fill="#f87171">L2</text>
+    <text x="1116" y="176" fill="#e2e8f0">5V Supply</text>
+
+    <!-- XIAO C5: GND -->
+    <rect x="714" y="193" width="152" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="790" y="208" text-anchor="middle" font-weight="700" fill="#94a3b8">GND • Q9 / Pin 9</text>
+    <path d="M 876 204 L 1032 204" fill="none" stroke="#94a3b8" stroke-width="2.4" />
+    <rect x="918" y="193" width="72" height="22" rx="4" fill="#0e1726" stroke="#94a3b8" />
+    <text x="954" y="208" text-anchor="middle" font-weight="700" fill="#94a3b8">GND</text>
+    <rect x="1044" y="193" width="60" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="1074" y="208" text-anchor="middle" font-weight="700" fill="#94a3b8">L3</text>
+    <text x="1116" y="208" fill="#e2e8f0">GND</text>
+
+    <!-- XIAO C5: UART2 TX -> RX -->
+    <rect x="714" y="225" width="152" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="790" y="240" text-anchor="middle" font-weight="700" fill="#2dd4bf">GPIO32 • R17/P26</text>
+    <path d="M 876 236 L 1032 236" fill="none" stroke="#2dd4bf" stroke-width="2.4" marker-end="url(#arr-teal)" />
+    <rect x="902" y="225" width="104" height="22" rx="4" fill="#0e1726" stroke="#2dd4bf" />
+    <text x="954" y="240" text-anchor="middle" font-weight="700" fill="#2dd4bf">UART2 TX</text>
+    <rect x="1044" y="225" width="60" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="1074" y="240" text-anchor="middle" font-weight="700" fill="#2dd4bf">L8</text>
+    <text x="1116" y="240" fill="#e2e8f0">D7 / GPIO12 (RX)</text>
+
+    <!-- XIAO C5: UART2 RX <- TX -->
+    <rect x="714" y="257" width="152" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="790" y="272" text-anchor="middle" font-weight="700" fill="#2dd4bf">GPIO33 • Q19/P29</text>
+    <path d="M 876 268 L 1032 268" fill="none" stroke="#2dd4bf" stroke-width="2.4" marker-start="url(#arr-teal)" />
+    <rect x="902" y="257" width="104" height="22" rx="4" fill="#0e1726" stroke="#2dd4bf" />
+    <text x="954" y="272" text-anchor="middle" font-weight="700" fill="#2dd4bf">UART2 921k</text>
+    <rect x="1044" y="257" width="60" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="1074" y="272" text-anchor="middle" font-weight="700" fill="#2dd4bf">F8</text>
+    <text x="1116" y="272" fill="#e2e8f0">D6 / GPIO11 (TX)</text>
+
+    <!-- Pro Micro nRF52840: Power -->
+    <rect x="714" y="381" width="152" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="790" y="396" text-anchor="middle" font-weight="700" fill="#f87171">5V/3V3 • R6 / Q13</text>
+    <path d="M 876 392 L 1032 392" fill="none" stroke="#f87171" stroke-width="2.4" stroke-dasharray="5 4" marker-end="url(#arr-red)" />
+    <rect x="898" y="381" width="112" height="22" rx="4" fill="#0e1726" stroke="#f87171" />
+    <text x="954" y="396" text-anchor="middle" font-weight="700" fill="#f87171">5V→RAW / 3V3</text>
+    <rect x="1044" y="381" width="60" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="1074" y="396" text-anchor="middle" font-weight="700" fill="#f87171">PWR</text>
+    <text x="1116" y="396" fill="#e2e8f0">RAW (5V) / VCC (3V3)</text>
+
+    <!-- Pro Micro nRF52840: GND -->
+    <rect x="714" y="413" width="152" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="790" y="428" text-anchor="middle" font-weight="700" fill="#94a3b8">GND • R11 / P14</text>
+    <path d="M 876 424 L 1032 424" fill="none" stroke="#94a3b8" stroke-width="2.4" />
+    <rect x="918" y="413" width="72" height="22" rx="4" fill="#0e1726" stroke="#94a3b8" />
+    <text x="954" y="428" text-anchor="middle" font-weight="700" fill="#94a3b8">GND</text>
+    <rect x="1044" y="413" width="60" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="1074" y="428" text-anchor="middle" font-weight="700" fill="#94a3b8">GND</text>
+    <text x="1116" y="428" fill="#e2e8f0">Common Ground</text>
+
+    <!-- Pro Micro nRF52840: GPIO26 <-> 006/TXO -->
+    <rect x="714" y="445" width="152" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="790" y="460" text-anchor="middle" font-weight="700" fill="#f472b6">GPIO26 • Q20/P31</text>
+    <path d="M 876 456 L 1032 456" fill="none" stroke="#f472b6" stroke-width="2.4" marker-start="url(#arr-magenta)" marker-end="url(#arr-magenta)" />
+    <rect x="900" y="445" width="108" height="22" rx="4" fill="#0e1726" stroke="#f472b6" />
+    <text x="954" y="460" text-anchor="middle" font-weight="700" fill="#f472b6">UART3 115k</text>
+    <rect x="1044" y="445" width="60" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="1074" y="460" text-anchor="middle" font-weight="700" fill="#f472b6">P0.06</text>
+    <text x="1116" y="460" fill="#e2e8f0">006 / TXO (nRF RX)</text>
+
+    <!-- Pro Micro nRF52840: GPIO27 <-> 017/D2 -->
+    <rect x="714" y="477" width="152" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="790" y="492" text-anchor="middle" font-weight="700" fill="#f472b6">GPIO27 • R23/P38</text>
+    <path d="M 876 488 L 1032 488" fill="none" stroke="#f472b6" stroke-width="2.4" marker-start="url(#arr-magenta)" marker-end="url(#arr-magenta)" />
+    <rect x="900" y="477" width="108" height="22" rx="4" fill="#0e1726" stroke="#f472b6" />
+    <text x="954" y="492" text-anchor="middle" font-weight="700" fill="#f472b6">UART3 115k</text>
+    <rect x="1044" y="477" width="60" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="1074" y="492" text-anchor="middle" font-weight="700" fill="#f472b6">P0.17</text>
+    <text x="1116" y="492" fill="#e2e8f0">017 / D2 (nRF TX)</text>
+
+    <!-- GPS: 3V3 -->
+    <rect x="714" y="605" width="152" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="790" y="620" text-anchor="middle" font-weight="700" fill="#fbbf24">3V3 • Q13 / P17</text>
+    <path d="M 876 616 L 1032 616" fill="none" stroke="#fbbf24" stroke-width="2.4" marker-end="url(#arr-amber)" />
+    <rect x="918" y="605" width="72" height="22" rx="4" fill="#0e1726" stroke="#fbbf24" />
+    <text x="954" y="620" text-anchor="middle" font-weight="700" fill="#fbbf24">3V3</text>
+    <rect x="1044" y="605" width="60" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="1074" y="620" text-anchor="middle" font-weight="700" fill="#fbbf24">G20</text>
+    <text x="1116" y="620" fill="#e2e8f0">VCC (3.3V)</text>
+
+    <!-- GPS: GND -->
+    <rect x="714" y="637" width="152" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="790" y="652" text-anchor="middle" font-weight="700" fill="#94a3b8">GND • R21 / P34</text>
+    <path d="M 876 648 L 1032 648" fill="none" stroke="#94a3b8" stroke-width="2.4" />
+    <rect x="918" y="637" width="72" height="22" rx="4" fill="#0e1726" stroke="#94a3b8" />
+    <text x="954" y="652" text-anchor="middle" font-weight="700" fill="#94a3b8">GND</text>
+    <rect x="1044" y="637" width="60" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="1074" y="652" text-anchor="middle" font-weight="700" fill="#94a3b8">G21</text>
+    <text x="1116" y="652" fill="#e2e8f0">GND</text>
+
+    <!-- GPS: TX -> GPIO48 -->
+    <rect x="714" y="669" width="152" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="790" y="684" text-anchor="middle" font-weight="700" fill="#4ade80">GPIO48 • Q21/P33</text>
+    <path d="M 876 680 L 1032 680" fill="none" stroke="#4ade80" stroke-width="2.4" marker-start="url(#arr-green)" />
+    <rect x="902" y="669" width="104" height="22" rx="4" fill="#0e1726" stroke="#4ade80" />
+    <text x="954" y="684" text-anchor="middle" font-weight="700" fill="#4ade80">UART1 RX</text>
+    <rect x="1044" y="669" width="60" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="1074" y="684" text-anchor="middle" font-weight="700" fill="#4ade80">G22</text>
+    <text x="1116" y="684" fill="#e2e8f0">GPS TX (NMEA)</text>
+
+    <!-- GPS: RX <- GPIO47 -->
+    <rect x="714" y="701" width="152" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="790" y="716" text-anchor="middle" font-weight="700" fill="#4ade80">GPIO47 • Q23/P37</text>
+    <path d="M 876 712 L 1032 712" fill="none" stroke="#4ade80" stroke-width="2.4" stroke-dasharray="5 4" marker-end="url(#arr-green)" />
+    <rect x="902" y="701" width="104" height="22" rx="4" fill="#0e1726" stroke="#4ade80" />
+    <text x="954" y="716" text-anchor="middle" font-weight="700" fill="#4ade80">UART1 TX</text>
+    <rect x="1044" y="701" width="60" height="22" rx="4" fill="#09101c" stroke="#22324a" />
+    <text x="1074" y="716" text-anchor="middle" font-weight="700" fill="#4ade80">G23</text>
+    <text x="1116" y="716" fill="#94a3b8">GPS RX (optional)</text>
+  </g>
+
+  <!-- ==================== ONBOARD BUS CONNECTIONS ==================== -->
+  <path d="M 570 736 L 570 756 L 242 756 L 242 782" fill="none" stroke="#818cf8" stroke-width="2.4" marker-end="url(#arr-indigo)" />
+  <rect x="330" y="745" width="152" height="22" rx="4" fill="#0e1726" stroke="#818cf8" />
+  <text x="406" y="760" text-anchor="middle" font-size="12" font-weight="700" fill="#818cf8">SDMMC Slot 1 (40M)</text>
+
+  <path d="M 686 736 L 686 782" fill="none" stroke="#4ade80" stroke-width="2.4" marker-end="url(#arr-green)" />
+  <rect x="612" y="745" width="148" height="22" rx="4" fill="#0e1726" stroke="#4ade80" />
+  <text x="686" y="760" text-anchor="middle" font-size="12" font-weight="700" fill="#4ade80">SDMMC Slot 0 (4-bit)</text>
+
+  <path d="M 802 736 L 802 756 L 1160 756 L 1160 782" fill="none" stroke="#94a3b8" stroke-width="2.4" stroke-dasharray="5 4" marker-end="url(#arr-slate)" />
+  <rect x="910" y="745" width="148" height="22" rx="4" fill="#0e1726" stroke="#94a3b8" />
+  <text x="984" y="760" text-anchor="middle" font-size="12" font-weight="700" fill="#94a3b8">I2C0 + Board Owned</text>
+
+  <!-- ==================== ONBOARD CARDS ==================== -->
+  <!-- Card 1: Onboard C6 -->
+  <rect x="20" y="784" width="444" height="128" rx="10" fill="#0e1726" stroke="#22324a" stroke-width="1.5" />
+  <rect x="20" y="784" width="444" height="32" rx="10" fill="#1b2042" />
+  <text x="36" y="805" font-size="13" font-weight="700" fill="#f1f5f9">Onboard ESP32-C6 (2.4 GHz Wi-Fi 6)</text>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#e2e8f0">
+    <text x="36" y="838">D0..D3: GPIO14, GPIO15, GPIO16, GPIO17</text>
+    <text x="36" y="860">CLK: GPIO18   CMD: GPIO19   CHIP_PU: GPIO54</text>
+    <text x="36" y="882">IO2: GPIO6    Driver: c6_sdio.c (ESSL 40 MHz)</text>
+  </g>
+  <text x="36" y="902" font-size="12" fill="#94a3b8">Soldered on-board — no external wiring</text>
+
+  <!-- Card 2: Onboard microSD -->
+  <rect x="480" y="784" width="444" height="128" rx="10" fill="#0e1726" stroke="#22324a" stroke-width="1.5" />
+  <rect x="480" y="784" width="444" height="32" rx="10" fill="#12291f" />
+  <text x="496" y="805" font-size="13" font-weight="700" fill="#f1f5f9">Onboard microSD Slot (/sdcard, 32 GB)</text>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#e2e8f0">
+    <text x="496" y="838">D0..D3: GPIO39, GPIO40, GPIO41, GPIO42</text>
+    <text x="496" y="860">CLK: GPIO43   CMD: GPIO44   PWR_EN: GPIO45</text>
+    <text x="496" y="882">IO Power: On-chip LDO Ch 4 + internal pullups</text>
+  </g>
+  <text x="496" y="902" font-size="12" fill="#94a3b8">Uses P4 onboard slot (display SD_CS pin 14 open)</text>
+
+  <!-- Card 3: Onboard Codec & Reserved Pins -->
+  <rect x="940" y="784" width="440" height="128" rx="10" fill="#0e1726" stroke="#22324a" stroke-width="1.5" />
+  <rect x="940" y="784" width="440" height="32" rx="10" fill="#1a2230" />
+  <text x="956" y="805" font-size="13" font-weight="700" fill="#f1f5f9">Onboard ES8311 &amp; Reserved Pins (Do Not Use)</text>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#e2e8f0">
+    <text x="956" y="838">ES8311 (0x18): Shared I2C0 GPIO7/8  PA: GPIO53</text>
+    <text x="956" y="860">UART0 Console: GPIO37/38   USB1P1: GPIO24/25</text>
+    <text x="956" y="882">BOOT: GPIO0  RTC: GPIO1  ETH: 28-31,36,49-52</text>
+  </g>
+  <text x="956" y="902" font-size="12" fill="#94a3b8">Avoid on P6 header — claimed by board hardware</text>
+
+  <!-- ==================== CRITICAL NOTES FOOTER ==================== -->
+  <rect x="20" y="924" width="1360" height="60" rx="8" fill="#0e1726" stroke="#22324a" stroke-width="1.2" />
+  <text x="36" y="948" font-size="12" font-weight="700" fill="#fbbf24">1. P6 SILKSCREEN:</text>
+  <text x="164" y="948" font-size="12" fill="#cbd5e1">Pin 1 (Q5)=3V3, Pin 2 (R5)=5V; Q4/R4 key-plugged on 2x21 HAT.</text>
+
+  <text x="680" y="948" font-size="12" font-weight="700" fill="#f87171">2. 3.3V SAFETY:</text>
+  <text x="794" y="948" font-size="12" fill="#cbd5e1">Power display from 3V3 only; pull XIAO M2–N2 shunt &amp; unpower nRF before USB flash.</text>
+
+  <text x="36" y="972" font-size="12" font-weight="700" fill="#f472b6">3. nRF52840 UART3:</text>
+  <text x="172" y="972" font-size="12" fill="#cbd5e1">board_config.h comments note P0.06→GPIO26 / P0.17←GPIO27, while nrf52840_ble sets 017=TX &amp; 006=RX; nrf_link.c probes 7 pins &amp; auto-locks.</text>
+</svg>

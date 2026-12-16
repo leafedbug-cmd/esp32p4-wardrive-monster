@@ -1,9 +1,8 @@
 dependencies:
   idf: ">=5.3"
 
-  # --- C6 radio over the hosted SDIO link (Wi-Fi + BLE controller) ---
-  espressif/esp_wifi_remote: "^1.6"
-  espressif/esp_hosted: "^2.12"
+  # --- Onboard C6 SDIO scanner link ---
+  espressif/esp_serial_slave_link: "^1.1"
 
   # --- Display + touch + LVGL ---
   # LVGL is driven directly from display.c (no esp_lvgl_port): that component

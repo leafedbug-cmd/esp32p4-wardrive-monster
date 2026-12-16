@@ -20,7 +20,7 @@
  *   GPIO6      C6 IO2 control                   GPIO39-44 microSD (SDMMC slot0)
  *   GPIO45     microSD power gate               GPIO53  audio amplifier enable
  *   GPIO0      boot strap                       GPIO1   32.768 kHz RTC crystal
- *   GPIO24/25  USB1P1 pair                      GPIO26/27 USB OTG1.1 pair
+ *   GPIO24/25  USB1P1 pair                      GPIO26/27 nRF52840 UART3 link
  *   GPIO34-38  strapping / Ethernet TXD         GPIO28-31,49-52 Ethernet RMII
  */
 
@@ -48,8 +48,8 @@
 #define LCD_PIN_RST          GPIO_NUM_21   /* module: LCD_RST (pin 4)     */
 #define LCD_PIN_BL           GPIO_NUM_22   /* module: LED backlight (pin 8) */
 
-#define LCD_H_RES            480           /* landscape: 480 wide         */
-#define LCD_V_RES            320           /* landscape: 320 tall         */
+#define LCD_H_RES            320           /* portrait: 320 wide          */
+#define LCD_V_RES            480           /* portrait: 480 tall          */
 #define LCD_SPI_CLOCK_HZ     (40 * 1000 * 1000)
 #define LCD_BL_ON_LEVEL      1
 
@@ -96,3 +96,28 @@
 #define GPS_PIN_RX           GPIO_NUM_48   /* P4 receives NMEA here (GPS TX) */
 #define GPS_PIN_TX           GPIO_NUM_47   /* P4 sends here (GPS RX)         */
 #define GPS_BAUD             9600
+
+/* ------------------------------------------------------------------ *
+ *  XIAO ESP32-C5 co-processor over UART2 on the P4's I3C port pins.
+ *  Provides 5 GHz Wi-Fi 6 and IEEE 802.15.4 (Zigbee / Thread) scans.
+ *
+ *  Wiring:  P4 GPIO32 (I3C SCL / UART2 TX) -> XIAO D7 (GPIO12 RX)
+ *           P4 GPIO33 (I3C SDA / UART2 RX) <- XIAO D6 (GPIO11 TX)
+ * ------------------------------------------------------------------ */
+#define C5_UART_NUM          UART_NUM_2
+#define C5_PIN_TX            GPIO_NUM_32   /* P4 I3C SCL -> XIAO D7 (RX)     */
+#define C5_PIN_RX            GPIO_NUM_33   /* P4 I3C SDA <- XIAO D6 (TX)     */
+#define C5_UART_BAUD         921600
+
+/* ------------------------------------------------------------------ *
+ *  Pro Micro nRF52840 (nice!nano) BLE 5.0 co-processor over UART3.
+ *  Provides Dual-PHY (1M + Coded Long-Range) and 255B Extended Adv.
+ *
+ *  Wiring:  Pro Micro TXO (P0.06) -> P4 GPIO26 (P6 pin 31 / HAT Q20)
+ *           Pro Micro 017 (P0.17) <- P4 GPIO27 (P6 pin 38 / HAT R23)
+ *           Pro Micro GND         -> P4 GND
+ * ------------------------------------------------------------------ */
+#define NRF_UART_NUM         UART_NUM_3
+#define NRF_PIN_RX           GPIO_NUM_26   /* P6 pin 31 (Q20) <- Pro Micro TXO */
+#define NRF_PIN_TX           GPIO_NUM_27   /* P6 pin 38 (R23) -> Pro Micro 017 */
+#define NRF_UART_BAUD        115200

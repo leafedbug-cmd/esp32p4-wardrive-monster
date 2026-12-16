@@ -1,18 +1,19 @@
 #include "sdcard.h"
 
 #include <string.h>
-#include <sys/statvfs.h>
 
 #include "board_config.h"
 #include "driver/sdmmc_host.h"
 #include "esp_idf_version.h"
 #include "esp_log.h"
 #include "esp_vfs_fat.h"
+#include "sd_pwr_ctrl_by_on_chip_ldo.h"
 #include "sdmmc_cmd.h"
 
 static const char *TAG = "sdcard";
 static sdmmc_card_t *s_card;
 
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
 /*
  * From IDF 6.0 the SDMMC host controller can only be created once, and
  * esp_hosted already creates it for the C6 link before app_main runs. Handing
@@ -24,14 +25,17 @@ static sdmmc_card_t *s_card;
  */
 static esp_err_t sdmmc_host_init_noop(void)   { return ESP_OK; }
 static esp_err_t sdmmc_host_deinit_noop(void) { return ESP_OK; }
+#endif
 
 esp_err_t sdcard_mount(void)
 {
     if (s_card) return ESP_OK;
 
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
     host.init = &sdmmc_host_init_noop;
     host.deinit = &sdmmc_host_deinit_noop;
+#endif
     /*
      * The card sits on the P4's IOMUXed slot 0 pins. The default macro picks
      * slot 1, which still reaches them through the GPIO matrix, but slot 1 is
@@ -39,6 +43,15 @@ esp_err_t sdcard_mount(void)
      */
     host.slot = SDMMC_HOST_SLOT_0;
     host.max_freq_khz = SDMMC_FREQ_HIGHSPEED;
+
+    /* Slot 0's card IO rail is fed from on-chip LDO channel 4 on ESP32-P4. */
+    sd_pwr_ctrl_ldo_config_t ldo_cfg = { .ldo_chan_id = 4 };
+    sd_pwr_ctrl_handle_t pwr = NULL;
+    if (sd_pwr_ctrl_new_on_chip_ldo(&ldo_cfg, &pwr) == ESP_OK) {
+        host.pwr_ctrl_handle = pwr;
+    } else {
+        ESP_LOGW(TAG, "SD LDO chan 4 init failed; continuing without pwr_ctrl");
+    }
 
     sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
     slot.width = 4;
@@ -59,6 +72,16 @@ esp_err_t sdcard_mount(void)
     };
 
     esp_err_t err = esp_vfs_fat_sdmmc_mount(SD_MOUNT_POINT, &host, &slot, &mount, &s_card);
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
+    if (err != ESP_OK) {
+        /* If esp_hosted_init() failed earlier and did not create the shared
+         * SDMMC controller, retry once using the default init/deinit hooks. */
+        sdmmc_host_t dflt = SDMMC_HOST_DEFAULT();
+        host.init = dflt.init;
+        host.deinit = dflt.deinit;
+        err = esp_vfs_fat_sdmmc_mount(SD_MOUNT_POINT, &host, &slot, &mount, &s_card);
+    }
+#endif
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "mount failed: %s", esp_err_to_name(err));
         s_card = NULL;

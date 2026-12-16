@@ -8,20 +8,20 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
-#include "esp_wifi_types.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "rf_intel.h"
 
 static const char *TAG = "wardrive";
 
 #define SEEN_MAX   8192          /* 56 KiB of dedupe keys, parked in PSRAM     */
 #define ROW_MAX    320           /* 32-octet SSID escaped + every other field  */
 
-/* A dedupe key: the 6-byte address plus a type tag so a Wi-Fi BSSID and a BLE
- * address that happen to collide are still counted separately. */
+/* A dedupe key: the 6-byte address plus a type tag so a Wi-Fi BSSID, BLE
+ * address, or 802.15.4 node ID that happen to collide are counted separately. */
 typedef struct __attribute__((packed)) {
     uint8_t addr[6];
-    uint8_t type;                /* 0 = Wi-Fi, 1 = BLE */
+    uint8_t type;                /* 0 = Wi-Fi, 1 = BLE, 2 = Zigbee/802.15.4 */
 } seen_key_t;
 
 static SemaphoreHandle_t s_lock;
@@ -37,23 +37,92 @@ static double s_lat, s_lon, s_alt, s_hdop;
 static bool   s_have_fix;
 
 /* Live feed state, all under s_lock. */
-static wardrive_dev_t s_feed[WARDRIVE_FEED_MAX];
-static size_t         s_feed_count;   /* valid entries, newest at index 0 */
-static uint32_t       s_seq;
-static bool           s_hit;
-static uint8_t        s_act[WARDRIVE_ACT_MAX];
-static size_t         s_act_count;
-static uint8_t        s_sweep_new;    /* new finds in the sweep in progress */
-static uint16_t       s_rssi_bins[WARDRIVE_RSSI_BINS];
+static wardrive_dev_t      s_feed[WARDRIVE_FEED_MAX];
+static size_t              s_feed_count;   /* valid entries, newest at index 0 */
+static wardrive_dev_t      s_tab_feeds[4][WARDRIVE_TAB_FEED_MAX];
+static size_t              s_tab_counts[4];
+static wardrive_spectrum_t s_spec;
+static uint32_t            s_seq;
+static bool                s_hit;
+static uint8_t             s_act[WARDRIVE_ACT_MAX];
+static size_t              s_act_count;
+static uint8_t             s_sweep_new;    /* new finds in the sweep in progress */
+static uint16_t            s_rssi_bins[WARDRIVE_RSSI_BINS];
 
-/* Newest-first insert; the oldest entry falls off the end. */
+/* Newest-first insert into a bounded ring buffer; oldest entry falls off. */
+static void ring_push(wardrive_dev_t *arr, size_t *cnt, size_t max_len,
+                      const wardrive_dev_t *d)
+{
+    size_t keep = *cnt < max_len ? *cnt : max_len - 1;
+    if (keep > 0) memmove(&arr[1], &arr[0], keep * sizeof(arr[0]));
+    arr[0] = *d;
+    if (*cnt < max_len) (*cnt)++;
+}
+
 static void feed_push(const wardrive_dev_t *d)
 {
-    size_t keep = s_feed_count < WARDRIVE_FEED_MAX ? s_feed_count
-                                                   : WARDRIVE_FEED_MAX - 1;
-    memmove(&s_feed[1], &s_feed[0], keep * sizeof(s_feed[0]));
-    s_feed[0] = *d;
-    if (s_feed_count < WARDRIVE_FEED_MAX) s_feed_count++;
+    ring_push(s_feed, &s_feed_count, WARDRIVE_FEED_MAX, d);
+    if (d->is_zigbee) {
+        ring_push(s_tab_feeds[WARDRIVE_KIND_ZIGBEE], &s_tab_counts[WARDRIVE_KIND_ZIGBEE],
+                  WARDRIVE_TAB_FEED_MAX, d);
+    } else if (!d->is_ble) {
+        ring_push(s_tab_feeds[WARDRIVE_KIND_WIFI], &s_tab_counts[WARDRIVE_KIND_WIFI],
+                  WARDRIVE_TAB_FEED_MAX, d);
+    } else {
+        ring_push(s_tab_feeds[WARDRIVE_KIND_BLE], &s_tab_counts[WARDRIVE_KIND_BLE],
+                  WARDRIVE_TAB_FEED_MAX, d);
+        if (d->is_matter) {
+            ring_push(s_tab_feeds[WARDRIVE_KIND_MATTER], &s_tab_counts[WARDRIVE_KIND_MATTER],
+                      WARDRIVE_TAB_FEED_MAX, d);
+        }
+    }
+}
+
+static int wifi5_bin(uint8_t ch)
+{
+    if (ch <= 36) return 0;
+    if (ch >= 165) return 15;
+    int b = (int)(ch - 36) * 15 / (165 - 36);
+    if (b < 0) b = 0;
+    if (b > 15) b = 15;
+    return b;
+}
+
+static void spectrum_reset(void)
+{
+    memset(&s_spec, 0, sizeof(s_spec));
+    for (int i = 0; i < 14; i++) s_spec.wifi24_peak[i] = -100;
+    for (int i = 0; i < 16; i++) {
+        s_spec.wifi5_peak[i] = -100;
+        s_spec.zig_peak[i]   = -100;
+    }
+}
+
+static void spectrum_note(uint8_t kind, int channel, int8_t rssi, bool is_new)
+{
+    if (kind == 0) {
+        if (channel >= 1 && channel <= 14) {
+            int idx = channel - 1;
+            if (rssi > s_spec.wifi24_peak[idx]) s_spec.wifi24_peak[idx] = rssi;
+            if (is_new && s_spec.wifi24_cnt[idx] < 255) s_spec.wifi24_cnt[idx]++;
+        } else if (channel > 14) {
+            int idx = wifi5_bin((uint8_t)channel);
+            if (rssi > s_spec.wifi5_peak[idx]) s_spec.wifi5_peak[idx] = rssi;
+            if (is_new && s_spec.wifi5_cnt[idx] < 255) s_spec.wifi5_cnt[idx]++;
+        }
+    } else if (kind == 1) {
+        if (is_new) {
+            if (rssi >= -60)      s_spec.ble_near++;
+            else if (rssi >= -78) s_spec.ble_mid++;
+            else                  s_spec.ble_far++;
+        }
+    } else if (kind == 2) {
+        if (channel >= 11 && channel <= 26) {
+            int idx = channel - 11;
+            if (rssi > s_spec.zig_peak[idx]) s_spec.zig_peak[idx] = rssi;
+            if (is_new && s_spec.zig_cnt[idx] < 255) s_spec.zig_cnt[idx]++;
+        }
+    }
 }
 
 static void act_push(uint8_t n)
@@ -100,16 +169,16 @@ static bool mark_seen(const uint8_t addr[6], uint8_t type)
  * summarised authmode, so emit the closest canonical spelling. */
 static const char *auth_field(uint8_t authmode)
 {
-    switch ((wifi_auth_mode_t)authmode) {
-    case WIFI_AUTH_OPEN:          return "[ESS]";
-    case WIFI_AUTH_WEP:           return "[WEP][ESS]";
-    case WIFI_AUTH_WPA_PSK:       return "[WPA-PSK-CCMP+TKIP][ESS]";
-    case WIFI_AUTH_WPA2_PSK:      return "[WPA2-PSK-CCMP][ESS]";
-    case WIFI_AUTH_WPA_WPA2_PSK:  return "[WPA-PSK-CCMP+TKIP][WPA2-PSK-CCMP][ESS]";
-    case WIFI_AUTH_WPA3_PSK:      return "[WPA3-SAE-CCMP][ESS]";
-    case WIFI_AUTH_WPA2_WPA3_PSK: return "[WPA2-PSK-CCMP][WPA3-SAE-CCMP][ESS]";
-    case WIFI_AUTH_OWE:           return "[WPA3-OWE-CCMP][ESS]";
-    default:                      return "[ESS]";
+    switch (authmode) {
+    case 0:  return "[ESS]";                                /* WIFI_AUTH_OPEN          */
+    case 1:  return "[WEP][ESS]";                           /* WIFI_AUTH_WEP           */
+    case 2:  return "[WPA-PSK-CCMP+TKIP][ESS]";             /* WIFI_AUTH_WPA_PSK       */
+    case 3:  return "[WPA2-PSK-CCMP][ESS]";                 /* WIFI_AUTH_WPA2_PSK      */
+    case 4:  return "[WPA-PSK-CCMP+TKIP][WPA2-PSK-CCMP][ESS]"; /* WIFI_AUTH_WPA_WPA2_PSK */
+    case 6:  return "[WPA3-SAE-CCMP][ESS]";                 /* WIFI_AUTH_WPA3_PSK      */
+    case 7:  return "[WPA2-PSK-CCMP][WPA3-SAE-CCMP][ESS]";  /* WIFI_AUTH_WPA2_WPA3_PSK */
+    case 9:  return "[WPA3-OWE-CCMP][ESS]";                 /* WIFI_AUTH_OWE           */
+    default: return "[WPA2-PSK-CCMP][ESS]";
     }
 }
 
@@ -160,11 +229,13 @@ esp_err_t wardrive_start(void)
     if (!lock()) return ESP_FAIL;
     if (s_stats.running) { unlock(); return ESP_OK; }
 
-    char path[96];
-    /* No RTC, so number files by boot session rather than wall-clock date. */
-    snprintf(s_stats.file, sizeof(s_stats.file), "wardrive-%08lx.csv",
+    char path[96], fname[sizeof(s_stats.file)];
+    /* No RTC, so number files by boot session rather than wall-clock date.
+     * Kept in a local: the stats reset below zeroes the whole struct, so the
+     * name is restored after it. */
+    snprintf(fname, sizeof(fname), "wardrive-%08lx.csv",
              (unsigned long)(esp_timer_get_time() / 1000000));
-    snprintf(path, sizeof(path), "%s/%s", SD_MOUNT_POINT, s_stats.file);
+    snprintf(path, sizeof(path), "%s/%s", SD_MOUNT_POINT, fname);
 
     s_file = fopen(path, "w");
     if (!s_file) {
@@ -184,6 +255,8 @@ esp_err_t wardrive_start(void)
 
     s_seen_count = 0;
     s_feed_count = 0;
+    memset(s_tab_counts, 0, sizeof(s_tab_counts));
+    spectrum_reset();
     s_act_count  = 0;
     s_sweep_new  = 0;
     s_seq        = 0;
@@ -191,6 +264,7 @@ esp_err_t wardrive_start(void)
     memset(s_rssi_bins, 0, sizeof(s_rssi_bins));
     s_start_us   = esp_timer_get_time();
     memset(&s_stats.wifi_unique, 0, sizeof(wardrive_stats_t) - offsetof(wardrive_stats_t, wifi_unique));
+    snprintf(s_stats.file, sizeof(s_stats.file), "%s", fname);
     s_stats.running  = true;
     s_stats.sd_error = false;
     unlock();
@@ -246,6 +320,29 @@ size_t wardrive_recent(wardrive_dev_t *out, size_t max)
     return n;
 }
 
+size_t wardrive_recent_kind(wardrive_kind_t kind, wardrive_dev_t *out, size_t max)
+{
+    if ((int)kind < 0 || (int)kind >= 4 || !out || max == 0) return 0;
+    size_t n = 0;
+    if (lock()) {
+        size_t avail = s_tab_counts[kind];
+        n = avail < max ? avail : max;
+        if (n > 0) memcpy(out, s_tab_feeds[kind], n * sizeof(out[0]));
+        unlock();
+    }
+    return n;
+}
+
+void wardrive_get_spectrum(wardrive_spectrum_t *out)
+{
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    if (lock()) {
+        *out = s_spec;
+        unlock();
+    }
+}
+
 uint32_t wardrive_seq(void)
 {
     uint32_t v = 0;
@@ -296,14 +393,31 @@ bool wardrive_has_fix(void)
     return r;
 }
 
+bool wardrive_get_position(double *lat, double *lon)
+{
+    bool r = false;
+    if (lock()) {
+        if (s_have_fix) {
+            if (lat) *lat = s_lat;
+            if (lon) *lon = s_lon;
+            r = true;
+        }
+        unlock();
+    }
+    return r;
+}
+
 static esp_err_t write_row(const uint8_t addr[6], const char *name, const char *auth,
-                           int channel, int rssi, const char *type, bool is_ble)
+                           uint8_t authmode, int channel, int rssi, const char *type,
+                           uint8_t kind, bool is_matter)
 {
     if (!lock()) return ESP_FAIL;
     if (!s_stats.running || !s_file) { unlock(); return ESP_ERR_INVALID_STATE; }
 
     s_stats.observations++;
-    if (!mark_seen(addr, is_ble ? 1 : 0)) { unlock(); return ESP_OK; }  /* repeat */
+    bool is_new = mark_seen(addr, kind);
+    spectrum_note(kind, channel, (int8_t)rssi, is_new);
+    if (!is_new) { unlock(); return ESP_OK; }  /* repeat */
 
     char mac[18], esc[ROW_MAX], ts[32];
     mac_str(addr, mac);
@@ -323,13 +437,24 @@ static esp_err_t write_row(const uint8_t addr[6], const char *name, const char *
         unlock();
         return ESP_FAIL;
     }
-    if (is_ble) s_stats.ble_unique++; else s_stats.wifi_unique++;
+    if (kind == 0) {
+        s_stats.wifi_unique++;
+        if (channel > 14) s_stats.wifi_5g_unique++;
+    } else if (kind == 1) {
+        s_stats.ble_unique++;
+        if (is_matter) s_stats.matter_unique++;
+    } else if (kind == 2) {
+        s_stats.zigbee_unique++;
+    }
 
     /* Feed the live UI: newest discovery first, plus graph inputs. */
     wardrive_dev_t d = {
         .rssi = (int8_t)rssi,
         .channel = (uint8_t)channel,
-        .is_ble = is_ble,
+        .auth = authmode,
+        .is_ble = (kind == 1),
+        .is_matter = (kind == 1 && is_matter),
+        .is_zigbee = (kind == 2),
         .t_s = (uint32_t)((esp_timer_get_time() - s_start_us) / 1000000),
     };
     memcpy(d.addr, addr, 6);
@@ -341,7 +466,9 @@ static esp_err_t write_row(const uint8_t addr[6], const char *name, const char *
     s_hit = true;
 
     /* Flush every so often so a yank of the card loses little. */
-    if ((s_stats.wifi_unique + s_stats.ble_unique) % 16 == 0) fflush(s_file);
+    if ((s_stats.wifi_unique + s_stats.ble_unique + s_stats.zigbee_unique) % 16 == 0) {
+        fflush(s_file);
+    }
     unlock();
     return ESP_OK;
 }
@@ -349,10 +476,20 @@ static esp_err_t write_row(const uint8_t addr[6], const char *name, const char *
 esp_err_t wardrive_log_wifi(const uint8_t bssid[6], const char *ssid,
                             uint8_t authmode, uint8_t channel, int8_t rssi)
 {
-    return write_row(bssid, ssid, auth_field(authmode), channel, rssi, "WIFI", false);
+    rf_intel_ingest(RF_KIND_WIFI, bssid, ssid, authmode, channel, rssi, false);
+    return write_row(bssid, ssid, auth_field(authmode), authmode, channel, rssi, "WIFI", 0, false);
 }
 
-esp_err_t wardrive_log_ble(const uint8_t addr[6], const char *name, int8_t rssi)
+esp_err_t wardrive_log_ble(const uint8_t addr[6], const char *name, int8_t rssi,
+                           bool is_matter)
 {
-    return write_row(addr, name, "[BLE]", 0, rssi, "BLE", true);
+    rf_intel_ingest(RF_KIND_BLE, addr, name, 0, 0, rssi, is_matter);
+    return write_row(addr, name, "[BLE]", 0, 0, rssi, "BLE", 1, is_matter);
+}
+
+esp_err_t wardrive_log_zigbee(const uint8_t id[6], const char *label,
+                              uint8_t channel, int8_t rssi)
+{
+    rf_intel_ingest(RF_KIND_ZIGBEE, id, label, 0, channel, rssi, false);
+    return write_row(id, label, "[802.15.4]", 0, channel, rssi, "ZIGBEE", 2, false);
 }

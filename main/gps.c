@@ -97,7 +97,7 @@ esp_err_t gps_start(void)
     };
     ESP_ERROR_CHECK(uart_driver_install(GPS_UART_NUM, 2048, 0, 0, NULL, 0));
     ESP_ERROR_CHECK(uart_param_config(GPS_UART_NUM, &cfg));
-    ESP_ERROR_CHECK(uart_set_pin(GPS_UART_NUM, GPS_PIN_TX, GPS_PIN_RX,
+    ESP_ERROR_CHECK(uart_set_pin(GPS_UART_NUM, UART_PIN_NO_CHANGE, GPS_PIN_RX,
                                  UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
 
     xTaskCreatePinnedToCore(gps_task, "gps", 4096, NULL, 3, NULL, 1);
