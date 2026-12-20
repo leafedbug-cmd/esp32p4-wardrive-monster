@@ -25,8 +25,7 @@ static volatile bool       s_locked;
 static volatile gpio_num_t s_active_rx = NRF_PIN_RX;
 
 static const gpio_num_t k_rx_candidates[] = {
-    GPIO_NUM_26, GPIO_NUM_27, GPIO_NUM_24, GPIO_NUM_25,
-    GPIO_NUM_47, GPIO_NUM_36, GPIO_NUM_32
+    GPIO_NUM_26, GPIO_NUM_27, GPIO_NUM_24, GPIO_NUM_25, GPIO_NUM_36
 };
 #define NUM_RX_CANDIDATES (sizeof(k_rx_candidates) / sizeof(k_rx_candidates[0]))
 

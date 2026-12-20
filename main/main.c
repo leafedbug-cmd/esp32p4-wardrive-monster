@@ -72,7 +72,7 @@ void app_main(void)
         rf_summary_t sum;
         rf_intel_get_summary(&sum);
         uint32_t alerts = sum.open_cnt + sum.wep_cnt + sum.evil_twin_cnt + sum.watchlist_cnt;
-        ESP_LOGI(TAG, "wifi=%lu(5g=%lu) ble=%lu(mtr=%lu) zig=%lu nodes=%lu pps=%lu open=%lu alerts=%lu seen=%lu sweeps=%lu c6_rx=%lu c5=%s(%luB) nrf=%s(%luB) gps=%s sd_free=%luMB %s",
+        ESP_LOGI(TAG, "wifi=%lu(5g=%lu) ble=%lu(mtr=%lu) zig=%lu nodes=%lu pps=%lu open=%lu alerts=%lu seen=%lu sweeps=%lu c6_rx=%lu c5=%s(%luB) nrf=%s(%luB) gps=%s(%usat,%luB) sd_free=%luMB %s",
                  (unsigned long)s.wifi_unique, (unsigned long)s.wifi_5g_unique,
                  (unsigned long)s.ble_unique, (unsigned long)s.matter_unique,
                  (unsigned long)s.zigbee_unique,
@@ -84,7 +84,9 @@ void app_main(void)
                  (unsigned long)c5_link_rx_bytes(),
                  nrf_link_online() ? "online" : "wait",
                  (unsigned long)nrf_link_rx_bytes(),
-                 wardrive_has_fix() ? "fix" : "none",
+                 wardrive_has_fix() ? "fix" : (gps_online() ? "sky" : "none"),
+                 (unsigned)(wardrive_has_fix() ? gps_sats_tracked() : gps_sats_in_view()),
+                 (unsigned long)gps_rx_bytes(),
                  (unsigned long)sdcard_free_mb(),
                  s.running ? s.file : "(stopped)");
     }

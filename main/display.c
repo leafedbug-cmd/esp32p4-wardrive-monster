@@ -23,6 +23,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "gps.h"
 #include "lvgl.h"
 #include "nrf_link.h"
 #include "oui.h"
@@ -1967,10 +1968,12 @@ static void ui_tick_cb(lv_timer_t *t)
              (unsigned long)(s.elapsed_s % 60));
     lv_label_set_text(s_hdr_clock, b);
 
+    bool gps_fix = wardrive_has_fix();
+    bool gps_up  = gps_online();
     set_pill_state(s_pill_c6, "C6", c6_rx > 0 ? C_GREEN : C_AMBER);
     set_pill_state(s_pill_c5, "C5", c5_ok ? C_GREEN : (c5_link_rx_bytes() > 0 ? C_AMBER : C_DIM));
     set_pill_state(s_pill_nrf, "NRF", nrf_link_online() ? C_GREEN : (nrf_link_rx_bytes() > 0 ? C_AMBER : C_DIM));
-    set_pill_state(s_pill_gps, "GPS", wardrive_has_fix() ? C_CYAN : C_DIM);
+    set_pill_state(s_pill_gps, "GPS", gps_fix ? C_GREEN : (gps_up ? C_AMBER : C_DIM));
     set_pill_state(s_pill_sd, "SD", s.sd_error ? C_RED : (sdcard_mounted() ? C_GREEN : C_DIM));
 
     /* OPS telemetry */
@@ -2087,11 +2090,18 @@ static void ui_tick_cb(lv_timer_t *t)
         } else {
             set_pill_state(s_surv_pill, "CLEAR", C_GREEN);
         }
+        char gps_surv[24];
+        if (gps_fix) {
+            snprintf(gps_surv, sizeof(gps_surv), "GPS ARMED (%uS)", (unsigned)gps_sats_tracked());
+        } else if (gps_up) {
+            snprintf(gps_surv, sizeof(gps_surv), "GPS SKY (%uSAT)", (unsigned)gps_sats_in_view());
+        } else {
+            snprintf(gps_surv, sizeof(gps_surv), "WAIT GPS");
+        }
         snprintf(b, sizeof(b), "FLK:%lu  AXN:%lu  RVN:%lu  FLT:%lu\nSD POIS:%lu  %s",
                  (unsigned long)sum.flock_cnt, (unsigned long)sum.axon_cnt,
                  (unsigned long)sum.raven_cnt, (unsigned long)sum.fleet_cnt,
-                 (unsigned long)alpr_db_count(),
-                 wardrive_has_fix() ? "GPS ARMED" : "WAIT GPS");
+                 (unsigned long)alpr_db_count(), gps_surv);
         lv_obj_set_style_text_color(s_surv_body, lv_color_hex(C_SUB), 0);
         lv_label_set_text(s_surv_body, b);
     }
@@ -2106,12 +2116,20 @@ static void ui_tick_cb(lv_timer_t *t)
         lv_obj_set_style_border_color(s_rec_btn, lv_color_hex(C_CYAN), 0);
     }
 
+    char gps_sess[20];
+    if (gps_fix) {
+        snprintf(gps_sess, sizeof(gps_sess), "FIX %uSAT", (unsigned)gps_sats_tracked());
+    } else if (gps_up) {
+        snprintf(gps_sess, sizeof(gps_sess), "SKY %uSAT", (unsigned)gps_sats_in_view());
+    } else {
+        snprintf(gps_sess, sizeof(gps_sess), "NO GPS");
+    }
     uint32_t free_mb = sdcard_free_mb();
     snprintf(b, sizeof(b), "%s\n" LV_SYMBOL_SD_CARD " %lu.%luGB  %s",
              s.sd_error ? "SD WRITE ERR" : (s.running ? s.file : "recording paused"),
              (unsigned long)(free_mb / 1024),
              (unsigned long)((free_mb % 1024) / 103),
-             wardrive_has_fix() ? "GPS FIX" : "NO GPS");
+             gps_sess);
     lv_label_set_text(s_sess_lbl, b);
 
     /* Always keep waterfall scrolling in background, draw live trace if visible */
