@@ -8,6 +8,7 @@
 #include "wardrive.h"
 
 #define RF_INTEL_MAX_NODES 4096
+#define RF_LIVE_WINDOW_S   30U   /* node counts as "live" if heard this recently */
 #define RF_HIST_LEN        32
 
 #define RF_KIND_WIFI       0
@@ -82,6 +83,7 @@ typedef struct {
 
 typedef struct {
     uint32_t         total_nodes;
+    uint32_t         live_nodes;   /* heard within RF_LIVE_WINDOW_S */
     uint32_t         pps;
     uint32_t         open_cnt;
     uint32_t         wep_cnt;

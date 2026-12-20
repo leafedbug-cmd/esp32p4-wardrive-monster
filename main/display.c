@@ -116,6 +116,7 @@ static gfx_buf_t s_hunt_scope_gfx;
 static int16_t s_sin_lut[360];
 static int16_t s_cos_lut[360];
 static int     s_radar_deg;
+static lv_obj_t *s_radar_live;
 static bool    s_rec_blink;
 
 /* OPS tab widgets */
@@ -565,10 +566,17 @@ static void draw_radar_frame(void)
         gfx_line(g, cx, cy, x2, y2, c_white, 220);
     }
 
+    /* Only plot nodes heard within the live window; fade them out as they age
+     * (full brightness for 5 s, then linear down to ~25% at the window edge). */
     rf_node_t devs[WARDRIVE_FEED_MAX];
     size_t n = rf_intel_query(RF_FILTER_ALL, true, devs, WARDRIVE_FEED_MAX);
+    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000000LL);
     for (size_t i = 0; i < n; i++) {
         const rf_node_t *d = &devs[i];
+        uint32_t age = (now >= d->last_s) ? (now - d->last_s) : 0;
+        if (age > RF_LIVE_WINDOW_S) continue;
+        uint8_t fade = (age <= 5U) ? 255
+                     : (uint8_t)(255U - ((age - 5U) * 190U) / (RF_LIVE_WINDOW_S - 5U));
         int deg = (int)(((uint32_t)d->addr[4] * 131U + (uint32_t)d->addr[5] * 37U +
                          (uint32_t)d->channel * 17U) % 360U);
 
@@ -592,17 +600,18 @@ static void draw_radar_frame(void)
         int lag = (s_radar_deg - deg + 360) % 360;
         if (lag < 45 || is_alert) {
             uint8_t ping_a = is_alert ? 220 : (uint8_t)(220 - lag * 4);
+            ping_a = (uint8_t)(((uint32_t)ping_a * fade) / 255U);
             gfx_ring(g, bx, by, 5, 1, is_alert ? c_red : col, ping_a);
         }
 
         if (d->is_matter) {
-            gfx_ring(g, bx, by, 3, 2, col, 255);
+            gfx_ring(g, bx, by, 3, 2, col, fade);
         } else if (d->kind == RF_KIND_ZIGBEE) {
-            gfx_hline(g, bx - 3, bx + 3, by, col, 255);
-            gfx_vline(g, bx, by - 3, by + 3, col, 255);
+            gfx_hline(g, bx - 3, bx + 3, by, col, fade);
+            gfx_vline(g, bx, by - 3, by + 3, col, fade);
         } else {
-            gfx_disc(g, bx, by, 2, col, 255);
-            gfx_px(g, bx, by, c_white);
+            gfx_disc(g, bx, by, 2, col, fade);
+            gfx_px_blend(g, bx, by, c_white, fade);
         }
     }
 
@@ -1518,6 +1527,7 @@ static void build_ops_page(lv_obj_t *page)
         lv_obj_center(s_radar_gfx.canvas);
     }
     mk_label(rcard, &lv_font_montserrat_10, C_CYAN, LV_ALIGN_TOP_LEFT, 5, 3, "RF RADAR");
+    s_radar_live = mk_label(rcard, &lv_font_montserrat_10, C_SUB, LV_ALIGN_TOP_RIGHT, -5, 3, "LIVE 0");
 
     static const char    *caps[4] = { "WIFI AP", "BLE 5", "MATTER", "ZIGBEE" };
     static const uint32_t cols[4] = { C_CYAN, C_MAGENTA, C_GREEN, C_AMBER };
@@ -1952,6 +1962,16 @@ static void ui_tick_cb(lv_timer_t *t)
     rf_bands_t bands;
     rf_intel_get_summary(&sum);
     rf_intel_get_bands(&bands);
+
+    if (s_radar_live) {
+        char lb[24];
+        if (sum.live_nodes > WARDRIVE_FEED_MAX) {
+            snprintf(lb, sizeof(lb), "LIVE %lu (TOP%d)", (unsigned long)sum.live_nodes, WARDRIVE_FEED_MAX);
+        } else {
+            snprintf(lb, sizeof(lb), "LIVE %lu", (unsigned long)sum.live_nodes);
+        }
+        lv_label_set_text(s_radar_live, lb);
+    }
 
     bool c5_ok = c5_link_online();
     uint32_t c6_rx = c6_sdio_rx_frames();

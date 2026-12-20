@@ -413,7 +413,7 @@ static int node_score(const rf_node_t *n, int filter_mode, bool sort_rssi, uint3
         return s + (int)n->cur_rssi + 120;
     }
     if (sort_rssi) {
-        int fresh = (ts >= n->last_s && (ts - n->last_s) <= 30U) ? 200 : 0;
+        int fresh = (ts >= n->last_s && (ts - n->last_s) <= RF_LIVE_WINDOW_S) ? 200 : 0;
         return fresh + ((int)n->cur_rssi + 128);
     }
     return (int)n->last_s;
@@ -509,8 +509,10 @@ void rf_intel_get_summary(rf_summary_t *out)
     v_acc_t vacc[48] = {0};
     size_t v_n = 0;
 
+    uint32_t ts = now_s();
     for (size_t i = 0; i < s_node_count; i++) {
         const rf_node_t *n = &s_nodes[i];
+        if (ts >= n->last_s && (ts - n->last_s) <= RF_LIVE_WINDOW_S) out->live_nodes++;
         if (n->kind == RF_KIND_WIFI) {
             switch (n->auth) {
             case 0:  out->open_cnt++; break;
