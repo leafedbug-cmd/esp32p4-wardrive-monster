@@ -117,6 +117,19 @@ static int16_t s_sin_lut[360];
 static int16_t s_cos_lut[360];
 static int     s_radar_deg;
 static lv_obj_t *s_radar_live;
+
+/* Axon "light bar": four edge strips on the top layer, strobed red/blue/white. */
+#define LIGHTBAR_W        10
+#define LIGHTBAR_STEP_MS  110
+#define LIGHTBAR_DUR_US   8000000LL
+#define C_LB_RED          0xff1a1a
+#define C_LB_BLUE         0x1a4dff
+#define C_LB_WHITE        0xffffff
+enum { LB_TOP, LB_BOTTOM, LB_LEFT, LB_RIGHT, LB_COUNT };
+static lv_obj_t  *s_lightbar[LB_COUNT];
+static int64_t    s_lightbar_until_us;
+static uint32_t   s_lightbar_step;
+static uint32_t   s_last_axon_cnt;
 static bool    s_rec_blink;
 
 /* OPS tab widgets */
@@ -1801,6 +1814,63 @@ static void build_hunt_modal(lv_obj_t *scr)
     }
 }
 
+static void build_lightbar(void)
+{
+    static const int16_t geo[LB_COUNT][4] = {
+        { 0, 0, LCD_H_RES, LIGHTBAR_W },                                   /* top    */
+        { 0, LCD_V_RES - LIGHTBAR_W, LCD_H_RES, LIGHTBAR_W },              /* bottom */
+        { 0, LIGHTBAR_W, LIGHTBAR_W, LCD_V_RES - 2 * LIGHTBAR_W },         /* left   */
+        { LCD_H_RES - LIGHTBAR_W, LIGHTBAR_W, LIGHTBAR_W,
+          LCD_V_RES - 2 * LIGHTBAR_W },                                    /* right  */
+    };
+    for (int i = 0; i < LB_COUNT; i++) {
+        lv_obj_t *o = lv_obj_create(lv_layer_top());
+        lv_obj_remove_style_all(o);
+        lv_obj_set_pos(o, geo[i][0], geo[i][1]);
+        lv_obj_set_size(o, geo[i][2], geo[i][3]);
+        lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+        lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+        s_lightbar[i] = o;
+    }
+}
+
+static void lightbar_trigger(void)
+{
+    s_lightbar_until_us = esp_timer_get_time() + LIGHTBAR_DUR_US;
+}
+
+/* Police-style pattern: top+left red / bottom+right blue, swap, white strobe. */
+static void lightbar_cb(lv_timer_t *t)
+{
+    (void)t;
+    if (!s_lightbar[0]) return;
+    if (s_lightbar_until_us == 0) return;
+
+    if (esp_timer_get_time() >= s_lightbar_until_us) {
+        s_lightbar_until_us = 0;
+        s_lightbar_step = 0;
+        for (int i = 0; i < LB_COUNT; i++) lv_obj_add_flag(s_lightbar[i], LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+
+    static const uint8_t k_phase[] = { 0, 1, 0, 1, 2, 3, 2, 3 }; /* 0=A 1=B 2=white 3=off */
+    uint8_t ph = k_phase[s_lightbar_step++ % sizeof(k_phase)];
+    uint32_t a = C_LB_RED, b = C_LB_BLUE;
+    if (ph == 1) { a = C_LB_BLUE; b = C_LB_RED; }
+    if (ph == 2) { a = C_LB_WHITE; b = C_LB_WHITE; }
+
+    for (int i = 0; i < LB_COUNT; i++) {
+        if (ph == 3) {
+            lv_obj_add_flag(s_lightbar[i], LV_OBJ_FLAG_HIDDEN);
+            continue;
+        }
+        bool side_a = (i == LB_TOP || i == LB_LEFT);
+        lv_obj_set_style_bg_color(s_lightbar[i], lv_color_hex(side_a ? a : b), 0);
+        lv_obj_remove_flag(s_lightbar[i], LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
 static void build_toast(lv_obj_t *scr)
 {
     s_toast_box = mk_panel(scr, 40, 34, 240, 28, C_BG, C_GREEN, 6);
@@ -1844,6 +1914,7 @@ static void build_ui(void)
 
     build_hunt_modal(scr);
     build_toast(scr);
+    build_lightbar();
 
     draw_radar_frame();
     draw_activity_graph();
@@ -1852,6 +1923,7 @@ static void build_ui(void)
 
     lv_timer_create(ui_tick_cb, 400, NULL);
     lv_timer_create(radar_anim_cb, 65, NULL);
+    lv_timer_create(lightbar_cb, LIGHTBAR_STEP_MS, NULL);
 }
 
 /* ---------------- live data refresh ---------------- */
@@ -2047,7 +2119,11 @@ static void ui_tick_cb(lv_timer_t *t)
                  oui_surv_badge((surv_kind_t)sum.latest_surv.surv_kind),
                  (int)sum.latest_surv.rssi, id);
         show_toast_dur(tmsg, C_RED, 4500000LL);
+        if (sum.latest_surv.surv_kind == SURV_AXON) lightbar_trigger();
     }
+    /* Also catch a new Axon node whose alert was masked by another hit in the same tick. */
+    if (sum.axon_cnt > s_last_axon_cnt) lightbar_trigger();
+    s_last_axon_cnt = sum.axon_cnt;
 
     alpr_nearest_t near = {0};
     double plat = 0.0, plon = 0.0;
