@@ -15,7 +15,7 @@
 
 static const char *TAG = "rf_intel";
 
-#define HASH_SLOTS   8192
+#define HASH_SLOTS   16384
 #define HASH_EMPTY   0xFFFFU
 #define SSID_SEC_MAX 256
 
@@ -203,22 +203,104 @@ void rf_intel_reset(void)
     give_lock();
 }
 
-static int find_or_insert_locked(const uint8_t addr[6], uint8_t kind, bool *is_new)
+static void rebuild_hash_locked(void)
 {
-    uint32_t slot = hash_key(addr, kind);
-    for (uint32_t probe = 0; probe < HASH_SLOTS; probe++) {
-        uint32_t idx = (slot + probe) & (HASH_SLOTS - 1U);
-        uint16_t ni = s_hash[idx];
-        if (ni == HASH_EMPTY) {
-            if (s_node_count >= RF_INTEL_MAX_NODES) return -1;
-            int new_idx = (int)s_node_count++;
-            s_hash[idx] = (uint16_t)new_idx;
-            *is_new = true;
-            return new_idx;
+    for (size_t i = 0; i < HASH_SLOTS; i++) s_hash[i] = HASH_EMPTY;
+    for (size_t i = 0; i < s_node_count; i++) {
+        uint32_t slot = hash_key(s_nodes[i].addr, s_nodes[i].kind);
+        for (uint32_t probe = 0; probe < HASH_SLOTS; probe++) {
+            uint32_t idx = (slot + probe) & (HASH_SLOTS - 1U);
+            if (s_hash[idx] == HASH_EMPTY) {
+                s_hash[idx] = (uint16_t)i;
+                break;
+            }
         }
-        if (s_nodes[ni].kind == kind && memcmp(s_nodes[ni].addr, addr, 6) == 0) {
-            *is_new = false;
-            return (int)ni;
+    }
+}
+
+static size_t compact_evict_locked(uint32_t cutoff, size_t max_drop)
+{
+    size_t evicted = 0;
+    int new_latest_surv = -1;
+    size_t dst = 0;
+    for (size_t src = 0; src < s_node_count; src++) {
+        bool drop = (evicted < max_drop &&
+                     s_nodes[src].surv_kind == SURV_NONE &&
+                     s_nodes[src].last_s <= cutoff);
+        if (drop) {
+            evicted++;
+            continue;
+        }
+        if ((int)src == s_latest_surv_idx) new_latest_surv = (int)dst;
+        if (dst != src) s_nodes[dst] = s_nodes[src];
+        dst++;
+    }
+    s_node_count = dst;
+    s_latest_surv_idx = new_latest_surv;
+    return evicted;
+}
+
+static void evict_stale_locked(uint32_t ts)
+{
+    uint32_t cutoff = (ts > RF_LIVE_WINDOW_S) ? (ts - RF_LIVE_WINDOW_S) : 0;
+    size_t evicted = compact_evict_locked(cutoff, 1024);
+
+    if (evicted < 256) {
+        uint32_t min_s = UINT32_MAX, max_s = 0;
+        size_t non_surv = 0;
+        for (size_t i = 0; i < s_node_count; i++) {
+            if (s_nodes[i].surv_kind != SURV_NONE) continue;
+            non_surv++;
+            if (s_nodes[i].last_s < min_s) min_s = s_nodes[i].last_s;
+            if (s_nodes[i].last_s > max_s) max_s = s_nodes[i].last_s;
+        }
+        if (non_surv > 0) {
+            size_t target = (non_surv < 512) ? non_surv : 512;
+            uint32_t lo = min_s, hi = max_s;
+            while (lo < hi) {
+                uint32_t mid = lo + (hi - lo) / 2U;
+                size_t cnt = 0;
+                for (size_t i = 0; i < s_node_count; i++) {
+                    if (s_nodes[i].surv_kind == SURV_NONE && s_nodes[i].last_s <= mid) cnt++;
+                }
+                if (cnt < target) lo = mid + 1U;
+                else              hi = mid;
+            }
+            evicted += compact_evict_locked(lo, target);
+        }
+    }
+
+    if (evicted > 0) {
+        rebuild_hash_locked();
+        ESP_LOGI(TAG, "evicted %u stale nodes (now %u)",
+                 (unsigned)evicted, (unsigned)s_node_count);
+    }
+}
+
+static int find_or_insert_locked(const uint8_t addr[6], uint8_t kind, uint32_t ts, bool *is_new)
+{
+    for (int attempt = 0; attempt < 2; attempt++) {
+        uint32_t slot = hash_key(addr, kind);
+        for (uint32_t probe = 0; probe < HASH_SLOTS; probe++) {
+            uint32_t idx = (slot + probe) & (HASH_SLOTS - 1U);
+            uint16_t ni = s_hash[idx];
+            if (ni == HASH_EMPTY) {
+                if (s_node_count >= RF_INTEL_MAX_NODES) {
+                    if (attempt == 0) {
+                        evict_stale_locked(ts);
+                        break; /* retry hash probe after compaction */
+                    }
+                    return -1;
+                }
+                int new_idx = (int)s_node_count++;
+                s_hash[idx] = (uint16_t)new_idx;
+                *is_new = true;
+                return new_idx;
+            }
+            if (s_nodes[ni].kind == kind && memcmp(s_nodes[ni].addr, addr, 6) == 0) {
+                *is_new = false;
+                return (int)ni;
+            }
         }
     }
     return -1;
@@ -228,13 +310,27 @@ void rf_intel_ingest(uint8_t raw_kind, const uint8_t addr[6], const char *name,
                      uint8_t authmode, uint8_t channel, int8_t rssi,
                      bool is_matter)
 {
+    rf_intel_ingest_src(0, raw_kind, addr, name, authmode, channel, rssi, is_matter);
+}
+
+void rf_intel_ingest_src(uint8_t source_id, uint8_t raw_kind, const uint8_t addr[6],
+                         const char *name, uint8_t authmode, uint8_t channel,
+                         int8_t rssi, bool is_matter)
+{
     if (!s_inited || !addr || !take_lock()) return;
 
+    uint8_t src_bit = (uint8_t)(1U << (source_id < 8U ? source_id : 7U));
     s_pkt_accum++;
     uint32_t ts = now_s();
 
+    bool        emit_alert = false;
+    const char *alert_badge = NULL;
+    char        alert_detail[WARDRIVE_NAME_LEN];
+    int         alert_rssi = rssi;
+    alert_detail[0] = '\0';
+
     bool is_new = false;
-    int ni = find_or_insert_locked(addr, raw_kind, &is_new);
+    int ni = find_or_insert_locked(addr, raw_kind, ts, &is_new);
     if (ni >= 0) {
         rf_node_t *n = &s_nodes[ni];
         uint32_t prev_last_s = n->last_s;
@@ -244,6 +340,8 @@ void rf_intel_ingest(uint8_t raw_kind, const uint8_t addr[6], const char *name,
             n->kind = raw_kind;
             n->auth = authmode;
             n->channel = channel;
+            n->source_mask = src_bit;
+            n->last_node_id = source_id;
             n->is_matter = (raw_kind == RF_KIND_BLE && is_matter);
             n->cur_rssi = rssi;
             n->prev_rssi = rssi;
@@ -259,6 +357,8 @@ void rf_intel_ingest(uint8_t raw_kind, const uint8_t addr[6], const char *name,
         } else {
             n->prev_rssi = n->cur_rssi;
             n->cur_rssi = rssi;
+            n->source_mask |= src_bit;
+            n->last_node_id = source_id;
             if (rssi < n->min_rssi) n->min_rssi = rssi;
             if (rssi > n->max_rssi) n->max_rssi = rssi;
             if (channel != 0) n->channel = channel;
@@ -287,6 +387,17 @@ void rf_intel_ingest(uint8_t raw_kind, const uint8_t addr[6], const char *name,
             s_latest_surv_idx = ni;
             if (is_new || (ts >= prev_last_s && (ts - prev_last_s) >= 25U)) {
                 s_surv_alert_seq++;
+                emit_alert = true;
+                alert_badge = oui_surv_badge((surv_kind_t)n->surv_kind);
+                alert_rssi = (int)n->cur_rssi;
+                if (n->name[0]) {
+                    snprintf(alert_detail, sizeof(alert_detail), "%s", n->name);
+                } else {
+                    snprintf(alert_detail, sizeof(alert_detail),
+                             "%02X:%02X:%02X:%02X:%02X:%02X",
+                             n->addr[0], n->addr[1], n->addr[2],
+                             n->addr[3], n->addr[4], n->addr[5]);
+                }
             }
         }
     }
@@ -313,6 +424,11 @@ void rf_intel_ingest(uint8_t raw_kind, const uint8_t addr[6], const char *name,
     }
 
     give_lock();
+
+    /* Log surveillance alerts outside rf_intel lock to avoid lock inversion / SD blocking. */
+    if (emit_alert) {
+        wardrive_log_alert(alert_badge, alert_detail, alert_rssi);
+    }
 }
 
 static int score_band_bin(int8_t live, uint8_t cnt)
@@ -394,6 +510,7 @@ static bool matches_filter(const rf_node_t *n, int filter_mode)
     case RF_FILTER_NOTABLE:
         return (n->flags & (RF_FLAG_EVIL_TWIN | RF_FLAG_OPEN_WIFI | RF_FLAG_WEAK_CRYPTO |
                             RF_FLAG_HIDDEN_STRONG | RF_FLAG_WATCHLIST | RF_FLAG_MATTER)) != 0;
+    case RF_FILTER_NODE1:  return (n->source_mask & (1U << 1)) != 0;
     case RF_FILTER_ALL:
     default:
         return true;
@@ -512,7 +629,18 @@ void rf_intel_get_summary(rf_summary_t *out)
     uint32_t ts = now_s();
     for (size_t i = 0; i < s_node_count; i++) {
         const rf_node_t *n = &s_nodes[i];
-        if (ts >= n->last_s && (ts - n->last_s) <= RF_LIVE_WINDOW_S) out->live_nodes++;
+        if (ts >= n->last_s && (ts - n->last_s) <= RF_LIVE_WINDOW_S) {
+            out->live_nodes++;
+            if (n->kind == RF_KIND_WIFI) {
+                out->live_wifi++;
+                if (n->channel > 14) out->live_wifi_5g++;
+            } else if (n->kind == RF_KIND_BLE) {
+                out->live_ble++;
+                if (n->is_matter) out->live_matter++;
+            } else if (n->kind == RF_KIND_ZIGBEE) {
+                out->live_zigbee++;
+            }
+        }
         if (n->kind == RF_KIND_WIFI) {
             switch (n->auth) {
             case 0:  out->open_cnt++; break;
@@ -648,11 +776,13 @@ esp_err_t rf_intel_export_json(char *saved_name, size_t sz)
         json_esc(n->name, esc, sizeof(esc));
         const char *kstr = (n->kind == RF_KIND_WIFI) ? "WIFI" :
                            (n->is_matter ? "MATTER" : (n->kind == RF_KIND_BLE ? "BLE" : "ZIGBEE"));
-        fprintf(f, "    {\"mac\":\"%02X:%02X:%02X:%02X:%02X:%02X\",\"type\":\"%s\","
+        const char *src_s = ((n->source_mask & 0x03U) == 0x03U) ? "P4+N1" :
+                            ((n->source_mask & 0x02U) ? "N1" : "P4");
+        fprintf(f, "    {\"mac\":\"%02X:%02X:%02X:%02X:%02X:%02X\",\"type\":\"%s\",\"src\":\"%s\","
                    "\"ch\":%u,\"rssi\":%d,\"min\":%d,\"max\":%d,\"seen\":%lu,"
                    "\"flags\":%u,\"vendor\":\"%s\",\"name\":\"%s\"}%s\n",
                 n->addr[0], n->addr[1], n->addr[2], n->addr[3], n->addr[4], n->addr[5],
-                kstr, (unsigned)n->channel, (int)n->cur_rssi, (int)n->min_rssi, (int)n->max_rssi,
+                kstr, src_s, (unsigned)n->channel, (int)n->cur_rssi, (int)n->min_rssi, (int)n->max_rssi,
                 (unsigned long)n->seen_count, (unsigned)n->flags,
                 n->vendor ? n->vendor : "Unknown", esc, (i + 1 < tn) ? "," : "");
     }

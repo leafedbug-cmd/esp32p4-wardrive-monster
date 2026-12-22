@@ -353,7 +353,19 @@ surv_kind_t oui_classify_surveillance(const uint8_t mac[6], const char *name, bo
         }
         if (has_ci(name, "watchguard") || has_ci(name, "vigilant") ||
             has_ci(name, "elsag") || has_ci(name, "cradlepoint") ||
-            has_ci(name, "verkada")) {
+            has_ci(name, "verkada") || has_ci(name, "sierra wireless") ||
+            has_ci(name, "airlink") || has_ci(name, "mp70") ||
+            has_ci(name, "xr80") || has_ci(name, "xr90") ||
+            has_ci(name, "getac") || has_ci(name, "whelen") ||
+            has_ci(name, "fedsig") || has_ci(name, "federal signal") ||
+            has_ci(name, "rocketiot") || has_ci(name, "firstnet") ||
+            has_ci(name, "police") || has_ci(name, "sheriff") ||
+            has_ci(name, "patrol") || has_ci(name, "cruiser") ||
+            has_ci(name, "ambulance") || has_ci(name, "paramedic") ||
+            has_ci(name, "firedept") || has_ci(name, "fire-dept") ||
+            has_ci(name, "ems-") || has_ci(name, "medic-") ||
+            has_ci(name, "axon fleet") || has_ci(name, "motorola m500") ||
+            has_ci(name, "in-car")) {
             return SURV_FLEET;
         }
     }
@@ -363,7 +375,7 @@ surv_kind_t oui_classify_surveillance(const uint8_t mac[6], const char *name, bo
     if (strcmp(v, "Flock Falcon") == 0) return !is_ble ? SURV_FLOCK : SURV_NONE;
     if (strcmp(v, "Axon Ent.") == 0)    return SURV_AXON;
     if (strcmp(v, "WatchGuard") == 0 || strcmp(v, "Cradlepoint") == 0 ||
-        strcmp(v, "Verkada") == 0) {
+        strcmp(v, "Verkada") == 0 || strcmp(v, "Sierra Wireless") == 0) {
         return SURV_FLEET;
     }
     return SURV_NONE;
@@ -375,7 +387,7 @@ const char *oui_surv_label(surv_kind_t k)
     case SURV_FLOCK: return "FLOCK ALPR";
     case SURV_RAVEN: return "FLOCK RAVEN";
     case SURV_AXON:  return "AXON SIGNAL";
-    case SURV_FLEET: return "FLEET ALPR";
+    case SURV_FLEET: return "FLEET EMERG";
     default:         return "CLEAR";
     }
 }

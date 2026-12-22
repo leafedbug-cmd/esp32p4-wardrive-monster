@@ -1,10 +1,15 @@
 #include "alpr_db.h"
+#include "board_config.h"
 #include "c6_sdio.h"
+#include "display.h"
+#include "gps.h"
 
+#include <dirent.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "driver/uart.h"
 #include "esp_heap_caps.h"
@@ -187,6 +192,7 @@ bool alpr_db_nearest(double lat, double lon, alpr_nearest_t *out)
 
     if (best) {
         out->valid   = true;
+        out->poi_idx = (uint32_t)(best - s_pois);
         out->dist_m  = (uint32_t)sqrt(best_d2);
         out->dir_deg = best->dir_deg;
         out->brand   = best->brand;
@@ -324,6 +330,189 @@ static void handle_sdput(uint32_t total_bytes, uint32_t expected_crc)
     c6_sdio_set_paused(false);
 }
 
+static void handle_sdls(void)
+{
+    if (!sdcard_mounted()) {
+        u0_send("\nSDLS_ERR,NO_SD\n");
+        return;
+    }
+
+    c6_sdio_set_paused(true);
+    esp_log_level_set("*", ESP_LOG_NONE);
+    vTaskDelay(pdMS_TO_TICKS(30));
+
+    u0_send("\nSDLS_BEGIN\n");
+    DIR *dir = opendir(SD_MOUNT_POINT);
+    if (dir) {
+        struct dirent *ent;
+        char path[320];
+        char line[360];
+        while ((ent = readdir(dir)) != NULL) {
+            if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) {
+                continue;
+            }
+            snprintf(path, sizeof(path), "%s/%s", SD_MOUNT_POINT, ent->d_name);
+            struct stat st;
+            unsigned long sz = 0;
+            if (stat(path, &st) == 0) {
+                sz = (unsigned long)st.st_size;
+            }
+            snprintf(line, sizeof(line), "F,%s,%lu\n", ent->d_name, sz);
+            u0_send(line);
+        }
+        closedir(dir);
+    }
+    u0_send("SDLS_END\n");
+
+    vTaskDelay(pdMS_TO_TICKS(30));
+    esp_log_level_set("*", ESP_LOG_INFO);
+    c6_sdio_set_paused(false);
+}
+
+static bool u0_read_ack(char *out_ch, uint32_t timeout_ms)
+{
+    int64_t deadline = esp_timer_get_time() + (int64_t)timeout_ms * 1000LL;
+    while (esp_timer_get_time() < deadline) {
+        uint8_t b = 0;
+        int64_t rem_ms = (deadline - esp_timer_get_time()) / 1000LL;
+        if (rem_ms <= 0) break;
+        int r = uart_read_bytes(UART_NUM_0, &b, 1,
+                                pdMS_TO_TICKS(rem_ms > 50 ? 50 : (uint32_t)rem_ms));
+        if (r > 0) {
+            if (b == 'K' || b == 'R') {
+                *out_ch = (char)b;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static void handle_sdget(const char *fname)
+{
+    if (!sdcard_mounted() || !fname || !fname[0] ||
+        strchr(fname, '/') != NULL || strchr(fname, '\\') != NULL ||
+        strstr(fname, "..") != NULL) {
+        u0_send("\nSDGET_ERR,BAD_ARGS\n");
+        return;
+    }
+
+    char path[128];
+    snprintf(path, sizeof(path), "%s/%s", SD_MOUNT_POINT, fname);
+
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        u0_send("\nSDGET_ERR,OPEN\n");
+        return;
+    }
+
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        u0_send("\nSDGET_ERR,SIZE\n");
+        return;
+    }
+    long fsz = ftell(f);
+    if (fsz < 0) {
+        fclose(f);
+        u0_send("\nSDGET_ERR,SIZE\n");
+        return;
+    }
+    fseek(f, 0, SEEK_SET);
+    uint32_t total_bytes = (uint32_t)fsz;
+
+    uint8_t *chunk = heap_caps_malloc(4096, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!chunk) chunk = malloc(4096);
+    if (!chunk) {
+        fclose(f);
+        u0_send("\nSDGET_ERR,OOM\n");
+        return;
+    }
+
+    c6_sdio_set_paused(true);
+    esp_log_level_set("*", ESP_LOG_NONE);
+
+    if (total_bytes == 0) {
+        fclose(f);
+        free(chunk);
+        u0_send("\nSDGET_READY,0,115200\nSDGET_OK,00000000\n");
+        vTaskDelay(pdMS_TO_TICKS(30));
+        esp_log_level_set("*", ESP_LOG_INFO);
+        c6_sdio_set_paused(false);
+        return;
+    }
+
+    char rdy[64];
+    snprintf(rdy, sizeof(rdy), "\nSDGET_READY,%lu,921600\n", (unsigned long)total_bytes);
+    u0_send(rdy);
+    vTaskDelay(pdMS_TO_TICKS(60));
+    uart_set_baudrate(UART_NUM_0, UPLOAD_BAUD);
+    uart_flush_input(UART_NUM_0);
+
+    uint32_t sent = 0;
+    uint32_t full_crc = 0;
+    bool ok = true;
+
+    while (sent < total_bytes) {
+        size_t want = (total_bytes - sent) < 4096U ? (size_t)(total_bytes - sent) : 4096U;
+        size_t got = fread(chunk, 1, want, f);
+        if (got == 0) {
+            ok = false;
+            break;
+        }
+        uint32_t ccrc = alpr_crc32(0, chunk, got);
+        uint8_t hdr[4] = {
+            0x5AU, 0xA5U,
+            (uint8_t)(got & 0xFFU),
+            (uint8_t)((got >> 8) & 0xFFU),
+        };
+        uint8_t trl[4] = {
+            (uint8_t)(ccrc & 0xFFU),
+            (uint8_t)((ccrc >> 8) & 0xFFU),
+            (uint8_t)((ccrc >> 16) & 0xFFU),
+            (uint8_t)((ccrc >> 24) & 0xFFU),
+        };
+
+        bool ack_ok = false;
+        for (int attempt = 0; attempt < 6; attempt++) {
+            uart_write_bytes(UART_NUM_0, (const char *)hdr, sizeof(hdr));
+            uart_write_bytes(UART_NUM_0, (const char *)chunk, got);
+            uart_write_bytes(UART_NUM_0, (const char *)trl, sizeof(trl));
+            uart_wait_tx_done(UART_NUM_0, pdMS_TO_TICKS(1000));
+
+            char ack = 0;
+            if (!u0_read_ack(&ack, 3000)) {
+                continue;
+            }
+            if (ack == 'K') {
+                ack_ok = true;
+                break;
+            }
+        }
+        if (!ack_ok) {
+            ok = false;
+            break;
+        }
+        full_crc = alpr_crc32(full_crc, chunk, got);
+        sent += (uint32_t)got;
+    }
+
+    fclose(f);
+    free(chunk);
+
+    if (ok && sent == total_bytes) {
+        char done[48];
+        snprintf(done, sizeof(done), "SDGET_OK,%08lX\n", (unsigned long)full_crc);
+        u0_send(done);
+    } else {
+        u0_send("SDGET_ERR,ABORT\n");
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(80));
+    uart_set_baudrate(UART_NUM_0, 115200);
+    esp_log_level_set("*", ESP_LOG_INFO);
+    c6_sdio_set_paused(false);
+}
+
 static void console_loader_task(void *arg)
 {
     (void)arg;
@@ -344,6 +533,66 @@ static void console_loader_task(void *arg)
                 snprintf(msg, sizeof(msg), "\nSDSTAT,POIS=%lu,SD=%d\n",
                          (unsigned long)alpr_db_count(), sdcard_mounted() ? 1 : 0);
                 u0_send(msg);
+            } else if (strcmp(line, "GPSSTAT") == 0) {
+                gps_diag_t d;
+                gps_get_diag(&d);
+                char msg[192];
+                snprintf(msg, sizeof(msg),
+                         "\nGPSSTAT,online=%d,fix=%d,pin=%d,baud=%d,rx=%lu,gga=%lu,rmc=%lu,gsv=%lu,txt=%lu,bad=%lu,qual=%u,sats=%u,view=%u,sig=%u,snr=%u,ant=%s\n",
+                         d.online ? 1 : 0, d.has_fix ? 1 : 0, d.rx_pin, d.baud,
+                         (unsigned long)d.rx_bytes, (unsigned long)d.gga_cnt,
+                         (unsigned long)d.rmc_cnt, (unsigned long)d.gsv_cnt,
+                         (unsigned long)d.txt_cnt, (unsigned long)d.bad_cksum,
+                         (unsigned)d.fix_qual, (unsigned)d.sats_tracked,
+                         (unsigned)d.sats_in_view, (unsigned)d.sats_with_snr,
+                         (unsigned)d.max_snr, d.antenna[0] ? d.antenna : "--");
+                u0_send(msg);
+            } else if (strcmp(line, "GPSDUMP") == 0) {
+                static char raw[16][GPS_RAW_LINE_MAX];
+                gps_diag_t d;
+                gps_get_diag(&d);
+                esp_log_level_set("*", ESP_LOG_NONE);
+                vTaskDelay(pdMS_TO_TICKS(30));
+                u0_send("\nGPSDUMP_BEGIN\n");
+                char hdr[192];
+                snprintf(hdr, sizeof(hdr),
+                         "GPSSTAT,online=%d,fix=%d,pin=%d,baud=%d,rx=%lu,gga=%lu,rmc=%lu,gsv=%lu,txt=%lu,bad=%lu,qual=%u,sats=%u,view=%u,sig=%u,snr=%u,ant=%s\n",
+                         d.online ? 1 : 0, d.has_fix ? 1 : 0, d.rx_pin, d.baud,
+                         (unsigned long)d.rx_bytes, (unsigned long)d.gga_cnt,
+                         (unsigned long)d.rmc_cnt, (unsigned long)d.gsv_cnt,
+                         (unsigned long)d.txt_cnt, (unsigned long)d.bad_cksum,
+                         (unsigned)d.fix_qual, (unsigned)d.sats_tracked,
+                         (unsigned)d.sats_in_view, (unsigned)d.sats_with_snr,
+                         (unsigned)d.max_snr, d.antenna[0] ? d.antenna : "--");
+                u0_send(hdr);
+                size_t cnt = gps_copy_raw_lines(raw, 16);
+                char out_line[GPS_RAW_LINE_MAX + 8];
+                for (size_t i = 0; i < cnt; i++) {
+                    snprintf(out_line, sizeof(out_line), "N,%s\n", raw[i]);
+                    u0_send(out_line);
+                }
+                u0_send("GPSDUMP_END\n");
+                vTaskDelay(pdMS_TO_TICKS(30));
+                esp_log_level_set("*", ESP_LOG_INFO);
+            } else if (strcmp(line, "SDLS") == 0) {
+                handle_sdls();
+            } else if (strcmp(line, "SDSNAP") == 0) {
+                c6_sdio_set_paused(true);
+                esp_log_level_set("*", ESP_LOG_NONE);
+                vTaskDelay(pdMS_TO_TICKS(30));
+                esp_err_t serr = display_save_screenshot("/sdcard/snap-live.bmp");
+                vTaskDelay(pdMS_TO_TICKS(30));
+                esp_log_level_set("*", ESP_LOG_INFO);
+                c6_sdio_set_paused(false);
+                u0_send(serr == ESP_OK ? "\nSDSNAP_OK,snap-live.bmp\n" : "\nSDSNAP_ERR\n");
+            } else if (strncmp(line, "SDTAB,", 6) == 0) {
+                int idx = atoi(line + 6);
+                display_request_tab(idx);
+                char msg[32];
+                snprintf(msg, sizeof(msg), "\nSDTAB_OK,%d\n", idx);
+                u0_send(msg);
+            } else if (strncmp(line, "SDGET,", 6) == 0) {
+                handle_sdget(line + 6);
             } else if (strncmp(line, "SDPUT,", 6) == 0) {
                 char *c1 = strchr(line + 6, ',');
                 if (c1) {

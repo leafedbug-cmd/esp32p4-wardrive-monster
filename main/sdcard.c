@@ -6,12 +6,18 @@
 #include "driver/sdmmc_host.h"
 #include "esp_idf_version.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "esp_vfs_fat.h"
 #include "sd_pwr_ctrl_by_on_chip_ldo.h"
 #include "sdmmc_cmd.h"
 
 static const char *TAG = "sdcard";
 static sdmmc_card_t *s_card;
+static uint32_t s_cached_total_mb;
+static uint32_t s_cached_free_mb;
+static int64_t  s_stat_last_us;
+
+#define SD_STAT_CACHE_TTL_US 30000000LL /* 30 s */
 
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
 /*
@@ -88,6 +94,7 @@ esp_err_t sdcard_mount(void)
         return err;
     }
 
+    s_stat_last_us = 0;
     ESP_LOGI(TAG, "mounted %s: %s, %.2f GiB", SD_MOUNT_POINT, s_card->cid.name,
              (double)((uint64_t)s_card->csd.capacity * s_card->csd.sector_size)
                  / (1024.0 * 1024.0 * 1024.0));
@@ -99,17 +106,33 @@ void sdcard_unmount(void)
     if (!s_card) return;
     esp_vfs_fat_sdcard_unmount(SD_MOUNT_POINT, s_card);
     s_card = NULL;
+    s_cached_total_mb = 0;
+    s_cached_free_mb = 0;
+    s_stat_last_us = 0;
 }
 
 bool sdcard_mounted(void) { return s_card != NULL; }
 
-/* statvfs() returns zeros for FATFS here; esp_vfs_fat_info is the supported way. */
+/* statvfs() returns zeros for FATFS here; esp_vfs_fat_info is the supported way.
+ * Cache the result for 30 s so UI polling does not hammer SDMMC Slot 0. */
 static uint32_t stat_mb(bool want_free)
 {
-    if (!s_card) return 0;
-    uint64_t total = 0, freeb = 0;
-    if (esp_vfs_fat_info(SD_MOUNT_POINT, &total, &freeb) != ESP_OK) return 0;
-    return (uint32_t)((want_free ? freeb : total) >> 20);
+    if (!s_card) {
+        s_cached_total_mb = 0;
+        s_cached_free_mb = 0;
+        s_stat_last_us = 0;
+        return 0;
+    }
+    int64_t now = esp_timer_get_time();
+    if (s_stat_last_us == 0 || (now - s_stat_last_us) >= SD_STAT_CACHE_TTL_US) {
+        uint64_t total = 0, freeb = 0;
+        if (esp_vfs_fat_info(SD_MOUNT_POINT, &total, &freeb) == ESP_OK) {
+            s_cached_total_mb = (uint32_t)(total >> 20);
+            s_cached_free_mb  = (uint32_t)(freeb >> 20);
+            s_stat_last_us = now;
+        }
+    }
+    return want_free ? s_cached_free_mb : s_cached_total_mb;
 }
 
 uint32_t sdcard_total_mb(void) { return stat_mb(false); }

@@ -7,7 +7,7 @@
 #include "esp_err.h"
 #include "wardrive.h"
 
-#define RF_INTEL_MAX_NODES 4096
+#define RF_INTEL_MAX_NODES 8192
 #define RF_LIVE_WINDOW_S   30U   /* node counts as "live" if heard this recently */
 #define RF_HIST_LEN        32
 
@@ -21,6 +21,7 @@
 #define RF_FILTER_ZIGBEE   3
 #define RF_FILTER_NOTABLE  4
 #define RF_FILTER_ALL      5
+#define RF_FILTER_NODE1    6
 
 #define RF_FLAG_EVIL_TWIN     (1 << 0)
 #define RF_FLAG_OPEN_WIFI     (1 << 1)
@@ -36,6 +37,8 @@ typedef struct {
     uint8_t     channel;
     uint8_t     flags;
     uint8_t     surv_kind;   /* surv_kind_t */
+    uint8_t     source_mask; /* bit 0 = P4 local rig, bit 1..7 = Node 1..7 */
+    uint8_t     last_node_id;/* 0 = P4 local rig, 1..8 = external node ID  */
     bool        is_matter;
     int8_t      cur_rssi;
     int8_t      min_rssi;
@@ -84,6 +87,11 @@ typedef struct {
 typedef struct {
     uint32_t         total_nodes;
     uint32_t         live_nodes;   /* heard within RF_LIVE_WINDOW_S */
+    uint32_t         live_wifi;
+    uint32_t         live_wifi_5g;
+    uint32_t         live_ble;
+    uint32_t         live_matter;
+    uint32_t         live_zigbee;
     uint32_t         pps;
     uint32_t         open_cnt;
     uint32_t         wep_cnt;
@@ -109,6 +117,10 @@ void      rf_intel_reset(void);
 void rf_intel_ingest(uint8_t raw_kind, const uint8_t addr[6], const char *name,
                      uint8_t authmode, uint8_t channel, int8_t rssi,
                      bool is_matter);
+
+void rf_intel_ingest_src(uint8_t source_id, uint8_t raw_kind, const uint8_t addr[6],
+                         const char *name, uint8_t authmode, uint8_t channel,
+                         int8_t rssi, bool is_matter);
 
 void rf_intel_tick_1hz(void);
 

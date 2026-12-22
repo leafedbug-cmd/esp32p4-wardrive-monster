@@ -502,7 +502,25 @@ static void parse_adv_payload(const uint8_t *data, uint8_t len,
         i += (uint16_t)(1U + flen);
     }
 
-    if (*out_has_local_name && local_name[0]) {
+    bool fb_is_surv = (fallback != NULL) && (
+        strcmp(fallback, "Flock ALPR BLE") == 0 ||
+        strcmp(fallback, "Flock Raven") == 0 ||
+        strcmp(fallback, "Axon Signal") == 0 ||
+        strcmp(fallback, "Axon Bodycam") == 0 ||
+        strcmp(fallback, "Flock Penguin") == 0
+    );
+    bool name_is_surv = local_name[0] && (
+        has_bytes_ci((const uint8_t *)local_name, (uint8_t)strlen(local_name), "flock") ||
+        has_bytes_ci((const uint8_t *)local_name, (uint8_t)strlen(local_name), "raven") ||
+        has_bytes_ci((const uint8_t *)local_name, (uint8_t)strlen(local_name), "axon") ||
+        has_bytes_ci((const uint8_t *)local_name, (uint8_t)strlen(local_name), "penguin") ||
+        has_bytes_ci((const uint8_t *)local_name, (uint8_t)strlen(local_name), "bwcdevice") ||
+        has_bytes_ci((const uint8_t *)local_name, (uint8_t)strlen(local_name), "taser")
+    );
+
+    if (fb_is_surv && !name_is_surv) {
+        snprintf(out_name, out_sz, "%s", fallback);
+    } else if (*out_has_local_name && local_name[0]) {
         snprintf(out_name, out_sz, "%s", local_name);
     } else if (*out_matter) {
         snprintf(out_name, out_sz, "Matter Node");

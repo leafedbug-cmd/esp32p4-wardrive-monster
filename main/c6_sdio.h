@@ -7,3 +7,4 @@
 esp_err_t c6_sdio_start(void);
 uint32_t  c6_sdio_rx_frames(void);
 void      c6_sdio_set_paused(bool paused);
+esp_err_t c6_sdio_try_sd_ota(void);

@@ -1,9 +1,12 @@
 #include "display.h"
+#include "eth_tools.h"
+#include "usb_tools.h"
 
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "alpr_db.h"
 #include "board_config.h"
@@ -25,6 +28,7 @@
 #include "freertos/task.h"
 #include "gps.h"
 #include "lvgl.h"
+#include "node_fleet.h"
 #include "nrf_link.h"
 #include "oui.h"
 #include "rf_intel.h"
@@ -58,7 +62,8 @@ static const char *TAG = "display";
 #define C_SUB       0x7c97ad
 #define C_DIM       0x40576b
 
-#define TAB_COUNT   6
+#define C_TEAL      0x00d4aa
+#define TAB_COUNT   7
 #define HDR_H       30
 #define DOCK_H      42
 #define PAGE_H      (LCD_V_RES - HDR_H - DOCK_H)
@@ -66,7 +71,7 @@ static const char *TAG = "display";
 #define LVGL_BUF_LINES 32
 
 static const uint32_t s_tab_colors[TAB_COUNT] = {
-    C_CYAN, C_VIOLET, C_SKY, C_MAGENTA, C_AMBER, C_GREEN
+    C_CYAN, C_VIOLET, C_SKY, C_MAGENTA, C_AMBER, C_GREEN, C_TEAL
 };
 
 static esp_lcd_panel_handle_t  s_panel;
@@ -76,6 +81,7 @@ static lv_display_t           *s_disp;
 /* PSRAM 320x480 RGB565 shadow framebuffer for instant .BMP screenshots */
 static uint16_t *s_fb_shadow;
 static uint32_t  s_snap_seq;
+static volatile int s_req_tab = -1;
 static lv_obj_t *s_toast_box, *s_toast_lbl;
 static int64_t   s_toast_until_us;
 
@@ -90,7 +96,7 @@ static int       s_active_tab;
 /* Top telemetry bar */
 static lv_obj_t *s_hdr_rec_dot;
 static lv_obj_t *s_hdr_clock;
-static lv_obj_t *s_pill_c6, *s_pill_c5, *s_pill_nrf, *s_pill_gps, *s_pill_sd;
+static lv_obj_t *s_pill_c6, *s_pill_c5, *s_pill_nrf, *s_pill_n1, *s_pill_gps, *s_pill_sd;
 
 /* Direct RGB565 pixel canvases */
 typedef struct {
@@ -101,8 +107,6 @@ typedef struct {
     uint32_t  stride_bytes;
 } gfx_buf_t;
 
-static gfx_buf_t s_radar_gfx;
-static gfx_buf_t s_act_gfx;
 static gfx_buf_t s_wf_spec_gfx;
 static gfx_buf_t s_wf_gfx;
 static gfx_buf_t s_wifi_spec_gfx;
@@ -112,36 +116,57 @@ static gfx_buf_t s_sec_bar_gfx;
 static gfx_buf_t s_hunt_geiger_gfx;
 static gfx_buf_t s_hunt_scope_gfx;
 
-/* Fast fixed-point sin/cos lookup (scale 1024, 0..359 deg) */
-static int16_t s_sin_lut[360];
-static int16_t s_cos_lut[360];
-static int     s_radar_deg;
-static lv_obj_t *s_radar_live;
-
-/* Axon "light bar": four edge strips on the top layer, strobed red/blue/white. */
-#define LIGHTBAR_W        10
-#define LIGHTBAR_STEP_MS  110
-#define LIGHTBAR_DUR_US   8000000LL
-#define C_LB_RED          0xff1a1a
-#define C_LB_BLUE         0x1a4dff
-#define C_LB_WHITE        0xffffff
+/* Edge alert light bar: four strips on the top layer. */
+#define LIGHTBAR_W              10
+#define LIGHTBAR_STEP_MS        110
+#define LIGHTBAR_POLICE_DUR_US  8000000LL
+#define LIGHTBAR_ALPR_DUR_US    5000000LL
+#define C_LB_RED                0xff1a1a
+#define C_LB_BLUE               0x1a4dff
+#define C_LB_WHITE              0xffffff
 enum { LB_TOP, LB_BOTTOM, LB_LEFT, LB_RIGHT, LB_COUNT };
+typedef enum { LB_MODE_OFF = 0, LB_MODE_ALPR = 1, LB_MODE_POLICE = 2 } lb_mode_t;
 static lv_obj_t  *s_lightbar[LB_COUNT];
 static int64_t    s_lightbar_until_us;
 static uint32_t   s_lightbar_step;
+static lb_mode_t  s_lightbar_mode;
 static uint32_t   s_last_axon_cnt;
+static uint32_t   s_last_fleet_cnt;
 static bool    s_rec_blink;
 
 /* OPS tab widgets */
 static lv_obj_t *s_stat_val[4];
 static lv_obj_t *s_stat_bar[4];
 static lv_obj_t *s_stat_sub_wifi;
+static lv_obj_t *s_stat_sub_nodes;
 static lv_obj_t *s_act_meta;
+static lv_obj_t *s_hot_empty;
+typedef struct {
+    lv_obj_t *row;
+    lv_obj_t *stripe;
+    lv_obj_t *badge;
+    lv_obj_t *title;
+    lv_obj_t *meta;
+    uint8_t   addr[6];
+    uint8_t   kind;
+    bool      valid;
+} hot_row_t;
+static hot_row_t s_hot_rows[3];
+
+/* NET tab widgets (Ethernet 100M + USB 2.0 OTG Host) */
+static lv_obj_t *s_eth_pill;
+static lv_obj_t *s_eth_http_lbl;
+static lv_obj_t *s_eth_info;
+static lv_obj_t *s_eth_hosts;
+static lv_obj_t *s_usb_pill;
+static lv_obj_t *s_usb_info;
+static lv_obj_t *s_usb_warn;
 static lv_obj_t *s_c6_sub, *s_c5_sub, *s_nrf_sub;
-static lv_obj_t *s_surv_card, *s_surv_stripe, *s_surv_pill, *s_surv_body;
+static lv_obj_t *s_surv_card, *s_surv_stripe, *s_surv_head, *s_surv_pill, *s_surv_body;
+static lv_obj_t *s_surv_box[4], *s_surv_lbl[4], *s_surv_cnt[4];
 static lv_obj_t *s_rec_btn, *s_rec_btn_lbl, *s_sess_lbl;
 static uint32_t  s_seen_surv_seq;
-static bool      s_seen_gps_poi;
+static uint32_t  s_last_gps_poi_idx = UINT32_MAX;
 static rf_surv_hit_t s_last_surv_hit;
 
 /* FALL tab widgets */
@@ -165,14 +190,12 @@ static lv_obj_t  *s_wifi_hdr, *s_wifi_sort_lbl, *s_wifi_empty;
 static dev_card_t s_wifi_cards[CARD_POOL];
 static bool       s_wifi_sort_rssi = true;
 
-static lv_obj_t  *s_ble_hdr, *s_ble_filt_lbl, *s_ble_sort_lbl, *s_ble_empty;
+static lv_obj_t  *s_ble_hdr, *s_ble_sort_lbl, *s_ble_empty;
 static dev_card_t s_ble_cards[CARD_POOL];
-static bool       s_ble_only_matter = false;
 static bool       s_ble_sort_rssi   = true;
 
-static lv_obj_t  *s_zig_hdr, *s_zig_sort_lbl, *s_zig_badge, *s_zig_empty;
-static dev_card_t s_zig_cards[CARD_POOL];
-static bool       s_zig_sort_rssi = true;
+static lv_obj_t  *s_hub_badge, *s_n1_state_lbl, *s_n1_stats_lbl, *s_n1_mac_lbl, *s_node_empty;
+static dev_card_t s_node_cards[CARD_POOL];
 
 /* SEC tab widgets */
 static lv_obj_t  *s_sec_threat_pill, *s_sec_legend, *s_sec_empty;
@@ -189,7 +212,6 @@ static uint8_t   s_hunt_kind;
 static uint32_t s_tick_num;
 
 static void ui_tick_cb(lv_timer_t *t);
-static void radar_anim_cb(lv_timer_t *t);
 
 /* ---------------- LVGL plumbing ---------------- */
 
@@ -261,16 +283,6 @@ static void lvgl_task(void *arg)
 }
 
 /* ---------------- direct RGB565 pixel graphics engine ---------------- */
-
-static void init_trig_lut(void)
-{
-    const double pi = 3.14159265358979323846;
-    for (int d = 0; d < 360; d++) {
-        double rad = (double)d * pi / 180.0;
-        s_sin_lut[d] = (int16_t)(sin(rad) * 1024.0);
-        s_cos_lut[d] = (int16_t)(cos(rad) * 1024.0);
-    }
-}
 
 static inline uint16_t rgb565_rgb(uint8_t r, uint8_t g, uint8_t b)
 {
@@ -386,21 +398,6 @@ static void gfx_disc(const gfx_buf_t *g, int cx, int cy, int r, uint16_t c, uint
     }
 }
 
-static void gfx_ring(const gfx_buf_t *g, int cx, int cy, int r, int thick, uint16_t c, uint8_t a)
-{
-    int r_out2 = r * r;
-    int r_in = r - thick;
-    int r_in2 = (r_in > 0) ? r_in * r_in : 0;
-    for (int dy = -r; dy <= r; dy++) {
-        int yy = cy + dy;
-        if ((unsigned)yy >= (unsigned)g->h) continue;
-        for (int dx = -r; dx <= r; dx++) {
-            int d2 = dx * dx + dy * dy;
-            if (d2 <= r_out2 && d2 >= r_in2) gfx_px_blend(g, cx + dx, yy, c, a);
-        }
-    }
-}
-
 static bool gfx_create(gfx_buf_t *g, lv_obj_t *parent, int w, int h)
 {
     uint32_t stride = lv_draw_buf_width_to_stride(w, LV_COLOR_FORMAT_RGB565);
@@ -470,23 +467,14 @@ static void show_toast(const char *msg, uint32_t col)
     show_toast_dur(msg, col, 2400000LL);
 }
 
-static void save_screenshot_bmp(void)
+static esp_err_t write_shadow_bmp(const char *path)
 {
-    if (!s_fb_shadow || !sdcard_mounted()) {
-        show_toast("SD NOT MOUNTED", C_RED);
-        return;
+    if (!s_fb_shadow || !sdcard_mounted() || !path || !path[0]) {
+        return ESP_ERR_INVALID_STATE;
     }
-
-    char fname[36];
-    snprintf(fname, sizeof(fname), "snap-%04lu.bmp", (unsigned long)(++s_snap_seq));
-    char path[64];
-    snprintf(path, sizeof(path), "%s/%s", SD_MOUNT_POINT, fname);
 
     FILE *f = fopen(path, "wb");
-    if (!f) {
-        show_toast("BMP OPEN FAILED", C_RED);
-        return;
-    }
+    if (!f) return ESP_FAIL;
 
     uint32_t img_sz = (uint32_t)LCD_H_RES * (uint32_t)LCD_V_RES * 3U;
     uint32_t file_sz = 54U + img_sz;
@@ -522,7 +510,40 @@ static void save_screenshot_bmp(void)
         }
         fwrite(row, 1, sizeof(row), f);
     }
+    fflush(f);
+    fsync(fileno(f));
     fclose(f);
+    return ESP_OK;
+}
+
+esp_err_t display_save_screenshot(const char *path)
+{
+    return write_shadow_bmp(path);
+}
+
+void display_request_tab(int idx)
+{
+    if (idx >= 0 && idx < TAB_COUNT) {
+        s_req_tab = idx;
+    }
+}
+
+static void save_screenshot_bmp(void)
+{
+    if (!s_fb_shadow || !sdcard_mounted()) {
+        show_toast("SD NOT MOUNTED", C_RED);
+        return;
+    }
+
+    char fname[36];
+    snprintf(fname, sizeof(fname), "snap-%04lu.bmp", (unsigned long)(++s_snap_seq));
+    char path[64];
+    snprintf(path, sizeof(path), "%s/%s", SD_MOUNT_POINT, fname);
+
+    if (write_shadow_bmp(path) != ESP_OK) {
+        show_toast("BMP OPEN FAILED", C_RED);
+        return;
+    }
 
     char msg[48];
     snprintf(msg, sizeof(msg), "SAVED %s", fname);
@@ -531,177 +552,6 @@ static void save_screenshot_bmp(void)
 }
 
 /* ---------------- custom tactical frame rendering ---------------- */
-
-static void draw_radar_frame(void)
-{
-    gfx_buf_t *g = &s_radar_gfx;
-    if (!g->px) return;
-
-    const int cx = g->w / 2;
-    const int cy = g->h / 2;
-    const int max_r = (g->w < g->h ? g->w : g->h) / 2 - 4;
-
-    const uint16_t c_bg     = rgb565_hex(0x04070c);
-    const uint16_t c_scope  = rgb565_hex(0x07131d);
-    const uint16_t c_grid   = rgb565_hex(0x13384a);
-    const uint16_t c_bezel  = rgb565_hex(C_CYAN);
-    const uint16_t c_beam   = rgb565_hex(C_CYAN);
-    const uint16_t c_red    = rgb565_hex(C_RED);
-    const uint16_t c_white  = rgb565_hex(0xffffff);
-
-    gfx_clear(g, c_bg);
-    gfx_disc(g, cx, cy, max_r, c_scope, 255);
-
-    gfx_ring(g, cx, cy, max_r / 3, 1, c_grid, 220);
-    gfx_ring(g, cx, cy, (max_r * 2) / 3, 1, c_grid, 220);
-    gfx_ring(g, cx, cy, max_r, 2, c_bezel, 200);
-    gfx_hline(g, cx - max_r + 2, cx + max_r - 2, cy, c_grid, 180);
-    gfx_vline(g, cx, cy - max_r + 2, cy + max_r - 2, c_grid, 180);
-
-    for (int d = 0; d < 360; d += 30) {
-        int x1 = cx + ((max_r - 5) * s_cos_lut[d]) / 1024;
-        int y1 = cy + ((max_r - 5) * s_sin_lut[d]) / 1024;
-        int x2 = cx + ((max_r - 1) * s_cos_lut[d]) / 1024;
-        int y2 = cy + ((max_r - 1) * s_sin_lut[d]) / 1024;
-        gfx_line(g, x1, y1, x2, y2, c_bezel, 180);
-    }
-
-    for (int off = 44; off >= 1; off--) {
-        int deg = (s_radar_deg - off + 360) % 360;
-        uint8_t a = (uint8_t)((46 - off) * 3);
-        int x2 = cx + ((max_r - 3) * s_cos_lut[deg]) / 1024;
-        int y2 = cy + ((max_r - 3) * s_sin_lut[deg]) / 1024;
-        gfx_line(g, cx, cy, x2, y2, c_beam, a);
-    }
-    {
-        int x2 = cx + ((max_r - 2) * s_cos_lut[s_radar_deg]) / 1024;
-        int y2 = cy + ((max_r - 2) * s_sin_lut[s_radar_deg]) / 1024;
-        gfx_line(g, cx, cy, x2, y2, c_white, 220);
-    }
-
-    /* Only plot nodes heard within the live window; fade them out as they age
-     * (full brightness for 5 s, then linear down to ~25% at the window edge). */
-    rf_node_t devs[WARDRIVE_FEED_MAX];
-    size_t n = rf_intel_query(RF_FILTER_ALL, true, devs, WARDRIVE_FEED_MAX);
-    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000000LL);
-    for (size_t i = 0; i < n; i++) {
-        const rf_node_t *d = &devs[i];
-        uint32_t age = (now >= d->last_s) ? (now - d->last_s) : 0;
-        if (age > RF_LIVE_WINDOW_S) continue;
-        uint8_t fade = (age <= 5U) ? 255
-                     : (uint8_t)(255U - ((age - 5U) * 190U) / (RF_LIVE_WINDOW_S - 5U));
-        int deg = (int)(((uint32_t)d->addr[4] * 131U + (uint32_t)d->addr[5] * 37U +
-                         (uint32_t)d->channel * 17U) % 360U);
-
-        int rssi = d->cur_rssi;
-        if (rssi > -30) rssi = -30;
-        if (rssi < -95) rssi = -95;
-        int rad = 8 + ((-30 - rssi) * (max_r - 14)) / 65;
-
-        int bx = cx + (rad * s_cos_lut[deg]) / 1024;
-        int by = cy + (rad * s_sin_lut[deg]) / 1024;
-
-        bool is_alert = (d->flags & (RF_FLAG_EVIL_TWIN | RF_FLAG_WATCHLIST)) != 0;
-        uint16_t col;
-        if (is_alert)                     col = c_red;
-        else if (d->kind == RF_KIND_ZIGBEE) col = rgb565_hex(C_AMBER);
-        else if (d->is_matter)            col = rgb565_hex(C_GREEN);
-        else if (d->kind == RF_KIND_BLE)  col = rgb565_hex(C_MAGENTA);
-        else if (d->channel > 14)         col = rgb565_hex(C_SKY);
-        else                              col = rgb565_hex(C_CYAN);
-
-        int lag = (s_radar_deg - deg + 360) % 360;
-        if (lag < 45 || is_alert) {
-            uint8_t ping_a = is_alert ? 220 : (uint8_t)(220 - lag * 4);
-            ping_a = (uint8_t)(((uint32_t)ping_a * fade) / 255U);
-            gfx_ring(g, bx, by, 5, 1, is_alert ? c_red : col, ping_a);
-        }
-
-        if (d->is_matter) {
-            gfx_ring(g, bx, by, 3, 2, col, fade);
-        } else if (d->kind == RF_KIND_ZIGBEE) {
-            gfx_hline(g, bx - 3, bx + 3, by, col, fade);
-            gfx_vline(g, bx, by - 3, by + 3, col, fade);
-        } else {
-            gfx_disc(g, bx, by, 2, col, fade);
-            gfx_px_blend(g, bx, by, c_white, fade);
-        }
-    }
-
-    gfx_disc(g, cx, cy, 3, c_bezel, 255);
-    gfx_px(g, cx, cy, c_white);
-    lv_obj_invalidate(g->canvas);
-}
-
-static void draw_activity_graph(void)
-{
-    gfx_buf_t *g = &s_act_gfx;
-    if (!g->px) return;
-
-    const uint16_t c_bg   = rgb565_hex(C_PANEL);
-    const uint16_t c_grid = rgb565_hex(0x132232);
-    const uint16_t c_cyan = rgb565_hex(C_CYAN);
-    const uint16_t c_sky  = rgb565_hex(C_SKY);
-    const uint16_t c_wht  = rgb565_hex(0xffffff);
-
-    gfx_clear(g, c_bg);
-
-    int w = g->w, h = g->h;
-    for (int gy = 1; gy <= 3; gy++) {
-        int y = (h * gy) / 4;
-        for (int x = 0; x < w; x += 4) gfx_px(g, x, y, c_grid);
-    }
-    for (int x = 48; x < w; x += 48) {
-        for (int y = 0; y < h; y += 4) gfx_px(g, x, y, c_grid);
-    }
-    gfx_hline(g, 0, w - 1, h - 1, rgb565_hex(C_BORDER), 255);
-
-    uint8_t act[WARDRIVE_ACT_MAX];
-    size_t an = wardrive_activity(act, WARDRIVE_ACT_MAX);
-    uint8_t amax = 4;
-    for (size_t i = 0; i < an; i++) {
-        if (act[i] > amax) amax = act[i];
-    }
-
-    int pts_x[WARDRIVE_ACT_MAX];
-    int pts_y[WARDRIVE_ACT_MAX];
-    size_t pad = WARDRIVE_ACT_MAX - an;
-    for (int i = 0; i < WARDRIVE_ACT_MAX; i++) {
-        uint8_t v = (i < (int)pad) ? 0 : act[i - (int)pad];
-        pts_x[i] = (i * (w - 8)) / (WARDRIVE_ACT_MAX - 1) + 4;
-        int bar_h = ((int)v * (h - 12)) / (int)amax;
-        pts_y[i] = (h - 3) - bar_h;
-    }
-
-    for (int i = 0; i < WARDRIVE_ACT_MAX - 1; i++) {
-        int x0 = pts_x[i], y0 = pts_y[i];
-        int x1 = pts_x[i + 1], y1 = pts_y[i + 1];
-        int span = x1 - x0;
-        if (span <= 0) span = 1;
-        for (int x = x0; x <= x1; x++) {
-            int ytop = y0 + ((y1 - y0) * (x - x0)) / span;
-            for (int y = ytop; y < h - 1; y++) {
-                int dy = y - ytop;
-                int total = (h - 1) - ytop;
-                if (total <= 0) total = 1;
-                uint8_t a = (uint8_t)(120 - (dy * 105) / total);
-                gfx_px_blend(g, x, y, c_sky, a);
-            }
-        }
-    }
-
-    for (int i = 0; i < WARDRIVE_ACT_MAX - 1; i++) {
-        gfx_line(g, pts_x[i], pts_y[i], pts_x[i + 1], pts_y[i + 1], c_cyan, 255);
-        gfx_line(g, pts_x[i], pts_y[i] + 1, pts_x[i + 1], pts_y[i + 1] + 1, c_cyan, 150);
-    }
-
-    int lx = pts_x[WARDRIVE_ACT_MAX - 1];
-    int ly = pts_y[WARDRIVE_ACT_MAX - 1];
-    gfx_disc(g, lx, ly, 4, c_cyan, 110);
-    gfx_disc(g, lx, ly, 2, c_wht, 255);
-
-    lv_obj_invalidate(g->canvas);
-}
 
 static void step_waterfall_and_trace(const rf_bands_t *bd, bool redraw_trace)
 {
@@ -1229,6 +1079,13 @@ static void set_signal_bars(dev_card_t *c, int8_t rssi, uint32_t on_col)
     }
 }
 
+static const char *src_tag(uint8_t source_mask)
+{
+    if ((source_mask & 0x03U) == 0x03U) return "P4+N1";
+    if (source_mask & 0x02U)            return "N1";
+    return "P4";
+}
+
 static const char *auth_short(uint8_t auth)
 {
     switch (auth) {
@@ -1274,16 +1131,12 @@ static void dock_click_cb(lv_event_t *e)
 static void stat_tile_click_cb(lv_event_t *e)
 {
     int id = (int)(intptr_t)lv_event_get_user_data(e);
-    if (id == 0) {
+    if (id == 0 || id == 1) {
         select_tab(2); /* WIFI */
-    } else if (id == 1) {
-        s_ble_only_matter = false;
-        select_tab(3); /* BLE */
     } else if (id == 2) {
-        s_ble_only_matter = true;
-        select_tab(3); /* BLE filtered to Matter 0xFFF6 */
+        select_tab(3); /* BLE */
     } else {
-        select_tab(4); /* ZIG */
+        select_tab(4); /* NODES */
     }
     ui_tick_cb(NULL);
 }
@@ -1334,27 +1187,11 @@ static void wifi_sort_cb(lv_event_t *e)
     ui_tick_cb(NULL);
 }
 
-static void ble_filt_cb(lv_event_t *e)
-{
-    (void)e;
-    s_ble_only_matter = !s_ble_only_matter;
-    lv_label_set_text(s_ble_filt_lbl, s_ble_only_matter ? "MTR 0xFFF6" : "ALL BLE");
-    ui_tick_cb(NULL);
-}
-
 static void ble_sort_cb(lv_event_t *e)
 {
     (void)e;
     s_ble_sort_rssi = !s_ble_sort_rssi;
     lv_label_set_text(s_ble_sort_lbl, s_ble_sort_rssi ? "RSSI" : "NEW");
-    ui_tick_cb(NULL);
-}
-
-static void zig_sort_cb(lv_event_t *e)
-{
-    (void)e;
-    s_zig_sort_rssi = !s_zig_sort_rssi;
-    lv_label_set_text(s_zig_sort_lbl, s_zig_sort_rssi ? "RSSI" : "NEW");
     ui_tick_cb(NULL);
 }
 
@@ -1370,10 +1207,10 @@ static void refresh_hunt_modal(void)
                   n.addr[0], n.addr[1], n.addr[2], n.addr[3], n.addr[4], n.addr[5]);
     lv_label_set_text(s_hunt_title, b);
 
-    snprintf(b, sizeof(b), "%s  %02X:%02X:%02X:%02X:%02X:%02X  CH%u",
+    snprintf(b, sizeof(b), "%s  %02X:%02X:%02X:%02X:%02X:%02X  CH%u [%s]",
              n.vendor ? n.vendor : "Unknown",
              n.addr[0], n.addr[1], n.addr[2], n.addr[3], n.addr[4], n.addr[5],
-             (unsigned)n.channel);
+             (unsigned)n.channel, src_tag(n.source_mask));
     lv_label_set_text(s_hunt_meta, b);
 
     snprintf(b, sizeof(b), "%d dBm", (int)n.cur_rssi);
@@ -1463,12 +1300,12 @@ static void build_top_bar(lv_obj_t *scr)
     lv_obj_set_style_bg_opa(s_hdr_rec_dot, LV_OPA_COVER, 0);
 
     s_hdr_clock = mk_label(hdr, &lv_font_montserrat_12, C_INK,
-                           LV_ALIGN_LEFT_MID, 17, 0, "00:00:00");
+                           LV_ALIGN_LEFT_MID, 16, 0, "00:00:00");
 
     lv_obj_t *pills = lv_obj_create(hdr);
     lv_obj_remove_flag(pills, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(pills, 203, 24);
-    lv_obj_set_pos(pills, 82, 3);
+    lv_obj_set_size(pills, 212, 24);
+    lv_obj_set_pos(pills, 74, 3);
     lv_obj_set_style_bg_opa(pills, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(pills, 0, 0);
     lv_obj_set_style_pad_all(pills, 0, 0);
@@ -1479,30 +1316,80 @@ static void build_top_bar(lv_obj_t *scr)
     s_pill_c6  = mk_pill(pills, "C6",  C_DIM);
     s_pill_c5  = mk_pill(pills, "C5",  C_DIM);
     s_pill_nrf = mk_pill(pills, "NRF", C_DIM);
+    s_pill_n1  = mk_pill(pills, "N1",  C_DIM);
     s_pill_gps = mk_pill(pills, "GPS", C_DIM);
     s_pill_sd  = mk_pill(pills, "SD",  C_DIM);
+    lv_obj_t *hpills[6] = { s_pill_c6, s_pill_c5, s_pill_nrf, s_pill_n1, s_pill_gps, s_pill_sd };
+    for (int i = 0; i < 6; i++) lv_obj_set_style_pad_hor(hpills[i], 3, 0);
 
     lv_obj_t *snap = mk_action_pill(hdr, LV_SYMBOL_IMAGE, C_CYAN, snap_btn_cb, NULL);
     lv_obj_set_pos(snap, 288, 4);
     lv_obj_set_size(snap, 26, 21);
 }
 
+static void hot_row_click_cb(lv_event_t *e)
+{
+    const hot_row_t *r = (const hot_row_t *)lv_event_get_user_data(e);
+    if (r && r->valid) {
+        open_fox_hunt(r->addr, r->kind);
+    }
+}
+
+static void eth_scan_cb(lv_event_t *e)
+{
+    (void)e;
+    eth_tools_trigger_lan_scan();
+    show_toast("LAN ARP SCAN...", C_TEAL);
+    ui_tick_cb(NULL);
+}
+
+static void eth_ping_cb(lv_event_t *e)
+{
+    (void)e;
+    eth_tools_trigger_ping_gw();
+    show_toast("PINGING GW...", C_CYAN);
+    ui_tick_cb(NULL);
+}
+
+static void eth_http_cb(lv_event_t *e)
+{
+    (void)e;
+    eth_status_t es;
+    eth_tools_get_status(&es);
+    esp_err_t err = eth_tools_set_http(!es.http_running);
+    if (err == ESP_OK) {
+        show_toast(!es.http_running ? "WEB SERVER ON :80" : "WEB SERVER OFF", C_GREEN);
+    } else {
+        show_toast("WEB SERVER ERR", C_RED);
+    }
+    ui_tick_cb(NULL);
+}
+
+static void usb_cycle_cb(lv_event_t *e)
+{
+    (void)e;
+    usb_tools_cycle_port();
+    show_toast("CYCLING USB PWR", C_AMBER);
+}
+
 static void build_bottom_dock(lv_obj_t *scr)
 {
     static const char *icons[TAB_COUNT] = {
         LV_SYMBOL_GPS, LV_SYMBOL_BARS, LV_SYMBOL_WIFI,
-        LV_SYMBOL_BLUETOOTH, LV_SYMBOL_CHARGE, LV_SYMBOL_EYE_OPEN
+        LV_SYMBOL_BLUETOOTH, LV_SYMBOL_SHUFFLE, LV_SYMBOL_EYE_OPEN,
+        LV_SYMBOL_USB
     };
-    static const char *names[TAB_COUNT] = { "OPS", "FALL", "WIFI", "BLE", "ZIG", "SEC" };
+    static const char *names[TAB_COUNT] = { "OPS", "FALL", "WIFI", "BLE", "NODES", "SEC", "NET" };
 
     lv_obj_t *dock = mk_panel(scr, 0, LCD_V_RES - DOCK_H, LCD_H_RES, DOCK_H,
                               C_DOCK, C_BORDER, 0);
     lv_obj_set_style_border_side(dock, LV_BORDER_SIDE_TOP, 0);
 
-    int bw = LCD_H_RES / TAB_COUNT; /* 53 px x 6 = 318 px */
+    int bw = LCD_H_RES / TAB_COUNT; /* 45 px x 7 = 315 px */
+    int left_pad = (LCD_H_RES - bw * TAB_COUNT) / 2;
     for (int i = 0; i < TAB_COUNT; i++) {
         lv_obj_t *btn = lv_button_create(dock);
-        lv_obj_set_pos(btn, 1 + i * bw, 1);
+        lv_obj_set_pos(btn, left_pad + i * bw, 1);
         lv_obj_set_size(btn, bw, DOCK_H - 1);
         lv_obj_set_style_bg_color(btn, lv_color_hex(C_DOCK), 0);
         lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
@@ -1535,70 +1422,124 @@ static void build_bottom_dock(lv_obj_t *scr)
 
 static void build_ops_page(lv_obj_t *page)
 {
-    lv_obj_t *rcard = mk_panel(page, 6, 6, 172, 172, C_PANEL, C_CYAN, 8);
-    if (gfx_create(&s_radar_gfx, rcard, 164, 164)) {
-        lv_obj_center(s_radar_gfx.canvas);
-    }
-    mk_label(rcard, &lv_font_montserrat_10, C_CYAN, LV_ALIGN_TOP_LEFT, 5, 3, "RF RADAR");
-    s_radar_live = mk_label(rcard, &lv_font_montserrat_10, C_SUB, LV_ALIGN_TOP_RIGHT, -5, 3, "LIVE 0");
+    /* 1. High-visibility Surveillance & ALPR Hero Card (116 px tall) */
+    s_surv_card = mk_panel(page, 6, 6, 308, 116, C_CARD, C_BORDER, 8);
+    lv_obj_set_style_border_width(s_surv_card, 2, 0);
+    lv_obj_add_event_cb(s_surv_card, surv_card_click_cb, LV_EVENT_CLICKED, NULL);
+    s_surv_stripe = mk_panel(s_surv_card, 0, 0, 6, 112, C_GREEN, C_GREEN, 0);
+    lv_obj_set_style_border_width(s_surv_stripe, 0, 0);
+    lv_obj_remove_flag(s_surv_stripe, LV_OBJ_FLAG_CLICKABLE);
 
-    static const char    *caps[4] = { "WIFI AP", "BLE 5", "MATTER", "ZIGBEE" };
-    static const uint32_t cols[4] = { C_CYAN, C_MAGENTA, C_GREEN, C_AMBER };
+    s_surv_head = mk_label(s_surv_card, &lv_font_montserrat_14, C_INK,
+                           LV_ALIGN_TOP_LEFT, 12, 7, "SURVEILLANCE");
+    lv_label_set_long_mode(s_surv_head, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_width(s_surv_head, 200);
+
+    s_surv_pill = mk_pill(s_surv_card, "ALL CLEAR", C_GREEN);
+    lv_obj_align(s_surv_pill, LV_ALIGN_TOP_RIGHT, -8, 6);
+
+    s_surv_body = mk_label(s_surv_card, &lv_font_montserrat_12, C_SUB,
+                           LV_ALIGN_TOP_LEFT, 12, 28, "WAIT GPS | 0 ALPR POIS");
+    lv_label_set_long_mode(s_surv_body, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_width(s_surv_body, 286);
+
+    static const char    *s_names[4] = { "FLOCK", "AXON", "FLEET", "RAVEN" };
+    static const uint32_t s_accts[4] = { C_AMBER, C_RED, C_SKY, C_MAGENTA };
     for (int i = 0; i < 4; i++) {
-        lv_obj_t *sc = mk_panel(page, 184, 6 + i * 44, 130, 40, C_PANEL, C_BORDER, 6);
+        lv_obj_t *box = mk_panel(s_surv_card, 12 + i * 74, 50, 70, 58, C_BG, C_BORDER, 6);
+        lv_obj_remove_flag(box, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_t *top = mk_panel(box, 0, 0, 68, 3, s_accts[i], s_accts[i], 0);
+        lv_obj_set_style_border_width(top, 0, 0);
+        lv_obj_remove_flag(top, LV_OBJ_FLAG_CLICKABLE);
+        s_surv_box[i] = box;
+        s_surv_lbl[i] = mk_label(box, &lv_font_montserrat_12, s_accts[i],
+                                 LV_ALIGN_TOP_MID, 0, 8, s_names[i]);
+        s_surv_cnt[i] = mk_label(box, &lv_font_montserrat_20, C_SUB,
+                                 LV_ALIGN_BOTTOM_MID, 0, -6, "0");
+    }
+
+    /* 2. 2x2 Grid of LIVE IN-RANGE Protocol Tiles (30 s window) */
+    static const char    *caps[4] = { "WIFI 2.4G", "WIFI 5G", "BLE 5 LIVE", "NODES" };
+    static const uint32_t cols[4] = { C_CYAN, C_SKY, C_MAGENTA, C_AMBER };
+    for (int i = 0; i < 4; i++) {
+        int tx = (i % 2 == 0) ? 6 : 163;
+        int ty = 128 + (i / 2) * 46;
+        lv_obj_t *sc = mk_panel(page, tx, ty, 151, 42, C_PANEL, C_BORDER, 6);
         lv_obj_add_event_cb(sc, stat_tile_click_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
-        mk_panel(sc, 0, 0, 4, 38, cols[i], cols[i], 0);
+        mk_panel(sc, 0, 0, 4, 40, cols[i], cols[i], 0);
         mk_label(sc, &lv_font_montserrat_10, cols[i], LV_ALIGN_TOP_LEFT, 9, 4, caps[i]);
         if (i == 0) {
-            s_stat_sub_wifi = mk_label(sc, &lv_font_montserrat_10, C_SKY,
-                                       LV_ALIGN_BOTTOM_LEFT, 9, -6, "5G: 0");
+            s_stat_sub_wifi = mk_label(sc, &lv_font_montserrat_10, C_SUB,
+                                       LV_ALIGN_BOTTOM_LEFT, 9, -8, "P4+N1");
+        } else if (i == 3) {
+            s_stat_sub_nodes = mk_label(sc, &lv_font_montserrat_10, C_SUB,
+                                        LV_ALIGN_BOTTOM_LEFT, 9, -8, "N1 WAIT");
         }
         s_stat_val[i] = mk_label(sc, &lv_font_montserrat_20, C_INK,
                                  LV_ALIGN_RIGHT_MID, -8, -1, "0");
 
-        lv_obj_t *track = mk_panel(sc, 9, 34, 113, 3, 0x13202e, 0x13202e, 1);
+        lv_obj_t *track = mk_panel(sc, 9, 36, 133, 3, 0x13202e, 0x13202e, 1);
         lv_obj_set_style_border_width(track, 0, 0);
         s_stat_bar[i] = mk_panel(track, 0, 0, 4, 3, cols[i], cols[i], 1);
         lv_obj_set_style_border_width(s_stat_bar[i], 0, 0);
     }
 
-    lv_obj_t *ac = mk_panel(page, 6, 182, 308, 74, C_PANEL, C_BORDER, 8);
-    mk_label(ac, &lv_font_montserrat_10, C_CYAN, LV_ALIGN_TOP_LEFT, 8, 4, "RF PULSE");
+    /* 3. Closest Live Signals (30 s window) -- tap any row to Fox-Hunt */
+    lv_obj_t *ac = mk_panel(page, 6, 222, 308, 90, C_PANEL, C_BORDER, 8);
+    mk_label(ac, &lv_font_montserrat_10, C_CYAN, LV_ALIGN_TOP_LEFT, 8, 3, "CLOSEST LIVE (30s)");
     s_act_meta = mk_label(ac, &lv_font_montserrat_10, C_SUB,
-                          LV_ALIGN_TOP_RIGHT, -8, 4, "PPS:0  OBS:0  SWP:0");
-    if (gfx_create(&s_act_gfx, ac, 296, 46)) {
-        lv_obj_align(s_act_gfx.canvas, LV_ALIGN_BOTTOM_MID, 0, -4);
+                          LV_ALIGN_TOP_RIGHT, -8, 3, "LIVE:0  LOG:0");
+    s_hot_empty = mk_label(ac, &lv_font_montserrat_10, C_DIM,
+                           LV_ALIGN_CENTER, 0, 7, "scanning live RF...");
+
+    for (int i = 0; i < 3; i++) {
+        hot_row_t *r = &s_hot_rows[i];
+        r->row = mk_panel(ac, 6, 18 + i * 23, 296, 21, C_CARD, C_BORDER, 4);
+        lv_obj_add_event_cb(r->row, hot_row_click_cb, LV_EVENT_CLICKED, r);
+        lv_obj_add_flag(r->row, LV_OBJ_FLAG_HIDDEN);
+
+        r->stripe = mk_panel(r->row, 0, 0, 3, 19, C_CYAN, C_CYAN, 0);
+        lv_obj_set_style_border_width(r->stripe, 0, 0);
+
+        r->badge = lv_label_create(r->row);
+        lv_obj_set_pos(r->badge, 7, 3);
+        lv_obj_set_style_text_font(r->badge, &lv_font_montserrat_10, 0);
+        lv_obj_set_style_text_color(r->badge, lv_color_hex(C_CYAN), 0);
+        lv_label_set_text(r->badge, "---");
+
+        r->title = lv_label_create(r->row);
+        lv_obj_set_pos(r->title, 44, 3);
+        lv_obj_set_width(r->title, 174);
+        lv_label_set_long_mode(r->title, LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_set_style_text_font(r->title, &lv_font_montserrat_10, 0);
+        lv_obj_set_style_text_color(r->title, lv_color_hex(C_INK), 0);
+        lv_label_set_text(r->title, "");
+
+        r->meta = lv_label_create(r->row);
+        lv_obj_align(r->meta, LV_ALIGN_RIGHT_MID, -6, 0);
+        lv_obj_set_style_text_font(r->meta, &lv_font_montserrat_10, 0);
+        lv_obj_set_style_text_color(r->meta, lv_color_hex(C_SUB), 0);
+        lv_label_set_text(r->meta, "");
     }
 
-    s_surv_card = mk_panel(page, 6, 260, 308, 50, C_CARD, C_BORDER, 6);
-    lv_obj_add_event_cb(s_surv_card, surv_card_click_cb, LV_EVENT_CLICKED, NULL);
-    s_surv_stripe = mk_panel(s_surv_card, 0, 0, 4, 48, C_GREEN, C_GREEN, 0);
-    mk_label(s_surv_card, &lv_font_montserrat_10, C_RED, LV_ALIGN_TOP_LEFT, 9, 4,
-             "ALPR · AXON · RAVEN");
-    s_surv_pill = mk_pill(s_surv_card, "CLEAR", C_GREEN);
-    lv_obj_align(s_surv_pill, LV_ALIGN_TOP_RIGHT, -6, 3);
-    s_surv_body = mk_label(s_surv_card, &lv_font_montserrat_10, C_SUB,
-                           LV_ALIGN_TOP_LEFT, 9, 20, "FLK:0  AXN:0  RVN:0  FLT:0");
-    lv_label_set_long_mode(s_surv_body, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_set_width(s_surv_body, 292);
-
-    lv_obj_t *c6c = mk_panel(page, 6, 314, 100, 36, C_CARD, C_BORDER, 6);
-    mk_panel(c6c, 0, 0, 3, 34, C_CYAN, C_CYAN, 0);
-    mk_label(c6c, &lv_font_montserrat_10, C_CYAN, LV_ALIGN_TOP_LEFT, 7, 3, "C6 2.4G");
+    /* 4. Radio Status Row (wired P4 modules) */
+    lv_obj_t *c6c = mk_panel(page, 6, 316, 100, 34, C_CARD, C_BORDER, 6);
+    mk_panel(c6c, 0, 0, 3, 32, C_CYAN, C_CYAN, 0);
+    mk_label(c6c, &lv_font_montserrat_10, C_CYAN, LV_ALIGN_TOP_LEFT, 7, 3, "C6 HUB");
     s_c6_sub = mk_label(c6c, &lv_font_montserrat_10, C_INK,
-                        LV_ALIGN_BOTTOM_LEFT, 7, -4, "RX:0");
+                        LV_ALIGN_BOTTOM_LEFT, 7, -3, "WAIT");
 
-    lv_obj_t *c5c = mk_panel(page, 110, 314, 100, 36, C_CARD, C_BORDER, 6);
-    mk_panel(c5c, 0, 0, 3, 34, C_AMBER, C_AMBER, 0);
-    mk_label(c5c, &lv_font_montserrat_10, C_AMBER, LV_ALIGN_TOP_LEFT, 7, 3, "C5 5G+15.4");
+    lv_obj_t *c5c = mk_panel(page, 110, 316, 100, 34, C_CARD, C_BORDER, 6);
+    mk_panel(c5c, 0, 0, 3, 32, C_AMBER, C_AMBER, 0);
+    mk_label(c5c, &lv_font_montserrat_10, C_AMBER, LV_ALIGN_TOP_LEFT, 7, 3, "C5 5GHZ");
     s_c5_sub = mk_label(c5c, &lv_font_montserrat_10, C_AMBER,
-                        LV_ALIGN_BOTTOM_LEFT, 7, -4, "WAIT");
+                        LV_ALIGN_BOTTOM_LEFT, 7, -3, "WAIT");
 
-    lv_obj_t *nrfc = mk_panel(page, 214, 314, 100, 36, C_CARD, C_BORDER, 6);
-    mk_panel(nrfc, 0, 0, 3, 34, C_MAGENTA, C_MAGENTA, 0);
+    lv_obj_t *nrfc = mk_panel(page, 214, 316, 100, 34, C_CARD, C_BORDER, 6);
+    mk_panel(nrfc, 0, 0, 3, 32, C_MAGENTA, C_MAGENTA, 0);
     mk_label(nrfc, &lv_font_montserrat_10, C_MAGENTA, LV_ALIGN_TOP_LEFT, 7, 3, "NRF BLE5");
     s_nrf_sub = mk_label(nrfc, &lv_font_montserrat_10, C_AMBER,
-                         LV_ALIGN_BOTTOM_LEFT, 7, -4, "WAIT");
+                         LV_ALIGN_BOTTOM_LEFT, 7, -3, "WAIT");
 
     s_rec_btn = lv_button_create(page);
     lv_obj_set_pos(s_rec_btn, 6, 354);
@@ -1621,9 +1562,9 @@ static void build_ops_page(lv_obj_t *page)
 static void build_waterfall_page(lv_obj_t *page)
 {
     lv_obj_t *tc = mk_panel(page, 6, 6, 308, 76, C_PANEL, C_BORDER, 8);
-    mk_label(tc, &lv_font_montserrat_10, C_VIOLET, LV_ALIGN_TOP_LEFT, 8, 4, "TRI-BAND LIVE");
+    mk_label(tc, &lv_font_montserrat_10, C_VIOLET, LV_ALIGN_TOP_LEFT, 8, 4, "DUAL-BAND LIVE");
     s_wf_advisor = mk_label(tc, &lv_font_montserrat_10, C_GREEN,
-                            LV_ALIGN_TOP_RIGHT, -8, 4, "BEST 2.4:-- 5G:-- Z:--");
+                            LV_ALIGN_TOP_RIGHT, -8, 4, "BEST 2.4:-- 5G:--");
     if (gfx_create(&s_wf_spec_gfx, tc, 296, 48)) {
         lv_obj_set_pos(s_wf_spec_gfx.canvas, 6, 22);
     }
@@ -1637,7 +1578,7 @@ static void build_waterfall_page(lv_obj_t *page)
         lv_obj_set_pos(s_wf_gfx.canvas, 6, 22);
     }
     mk_label(wc, &lv_font_montserrat_10, C_DIM, LV_ALIGN_BOTTOM_LEFT, 8, -4,
-             "2.4G CH1-14     |     5G UNII     |     15.4");
+             "2.4G CH1-14        |        5G UNII");
 }
 
 static void build_wifi_page(lv_obj_t *page)
@@ -1666,10 +1607,7 @@ static void build_ble_page(lv_obj_t *page)
     lv_obj_t *pc = mk_panel(page, 6, 6, 308, 90, C_PANEL, C_BORDER, 8);
     s_ble_hdr = mk_label(pc, &lv_font_montserrat_12, C_MAGENTA,
                          LV_ALIGN_TOP_LEFT, 8, 4, "0 DEVS");
-    lv_obj_t *fb = mk_action_pill(pc, "ALL BLE", C_GREEN, ble_filt_cb, &s_ble_filt_lbl);
-    lv_obj_align(fb, LV_ALIGN_TOP_RIGHT, -54, 3);
-    lv_obj_set_height(fb, 18);
-    lv_obj_t *sb = mk_action_pill(pc, "RSSI", C_MAGENTA, ble_sort_cb, &s_ble_sort_lbl);
+    lv_obj_t *sb = mk_action_pill(pc, "SORT:RSSI", C_MAGENTA, ble_sort_cb, &s_ble_sort_lbl);
     lv_obj_align(sb, LV_ALIGN_TOP_RIGHT, -6, 3);
     lv_obj_set_height(sb, 18);
 
@@ -1685,31 +1623,32 @@ static void build_ble_page(lv_obj_t *page)
 
     lv_obj_t *list = mk_scroll_area(page, 6, 102, 308, PAGE_H - 106);
     s_ble_empty = mk_label(list, &lv_font_montserrat_12, C_DIM,
-                           LV_ALIGN_CENTER, 0, 20, "waiting for BLE 5 frames via C5...");
+                           LV_ALIGN_CENTER, 0, 20, "scanning BLE via P4 nRF + Node 1...");
     init_card_pool(list, s_ble_cards, CARD_POOL, C_MAGENTA);
 }
 
-static void build_zig_page(lv_obj_t *page)
+static void build_nodes_page(lv_obj_t *page)
 {
-    lv_obj_t *zc = mk_panel(page, 6, 6, 308, 108, C_PANEL, C_BORDER, 8);
-    s_zig_hdr = mk_label(zc, &lv_font_montserrat_12, C_AMBER,
-                         LV_ALIGN_TOP_LEFT, 8, 4, "802.15.4: 0");
-    lv_obj_t *sb = mk_action_pill(zc, "RSSI", C_AMBER, zig_sort_cb, &s_zig_sort_lbl);
-    lv_obj_align(sb, LV_ALIGN_TOP_RIGHT, -58, 3);
-    lv_obj_set_height(sb, 18);
-    s_zig_badge = mk_pill(zc, "NO C5", C_RED);
-    lv_obj_align(s_zig_badge, LV_ALIGN_TOP_RIGHT, -6, 3);
+    lv_obj_t *hc = mk_panel(page, 6, 6, 308, 118, C_PANEL, C_BORDER, 8);
+    mk_label(hc, &lv_font_montserrat_12, C_AMBER, LV_ALIGN_TOP_LEFT, 8, 5, "C6 ESP-NOW HUB");
+    s_hub_badge = mk_pill(hc, "WAIT SDIO", C_AMBER);
+    lv_obj_align(s_hub_badge, LV_ALIGN_TOP_RIGHT, -6, 4);
 
-    if (gfx_create(&s_zig_spec_gfx, zc, 296, 64)) {
-        lv_obj_set_pos(s_zig_spec_gfx.canvas, 6, 26);
-    }
-    mk_label(zc, &lv_font_montserrat_10, C_DIM, LV_ALIGN_BOTTOM_LEFT, 8, -2,
-             "CH 11          15          20          26");
+    lv_obj_t *n1c = mk_panel(hc, 6, 28, 296, 82, C_CARD, C_BORDER, 6);
+    mk_panel(n1c, 0, 0, 4, 80, C_AMBER, C_AMBER, 0);
+    mk_label(n1c, &lv_font_montserrat_12, C_INK, LV_ALIGN_TOP_LEFT, 10, 6,
+             "NODE 1  (WROOM-32UE)");
+    s_n1_state_lbl = mk_label(n1c, &lv_font_montserrat_10, C_AMBER,
+                              LV_ALIGN_TOP_RIGHT, -8, 8, "WAIT");
+    s_n1_stats_lbl = mk_label(n1c, &lv_font_montserrat_10, C_SUB,
+                              LV_ALIGN_TOP_LEFT, 10, 30, "2.4G: 0   BLE: 0   SWP: 0   OBS: 0");
+    s_n1_mac_lbl = mk_label(n1c, &lv_font_montserrat_10, C_DIM,
+                            LV_ALIGN_BOTTOM_LEFT, 10, -8, "MAC: --:--:--:--:--:--   HUB RX: 0");
 
-    lv_obj_t *list = mk_scroll_area(page, 6, 120, 308, PAGE_H - 124);
-    s_zig_empty = mk_label(list, &lv_font_montserrat_12, C_DIM,
-                           LV_ALIGN_CENTER, 0, 20, "scanning 802.15.4 ch 11-26...");
-    init_card_pool(list, s_zig_cards, CARD_POOL, C_AMBER);
+    lv_obj_t *list = mk_scroll_area(page, 6, 130, 308, PAGE_H - 134);
+    s_node_empty = mk_label(list, &lv_font_montserrat_12, C_DIM,
+                            LV_ALIGN_CENTER, 0, 20, "waiting for Node 1 reports...");
+    init_card_pool(list, s_node_cards, CARD_POOL, C_AMBER);
 }
 
 static void build_sec_page(lv_obj_t *page)
@@ -1835,12 +1774,23 @@ static void build_lightbar(void)
     }
 }
 
-static void lightbar_trigger(void)
+static void lightbar_trigger(lb_mode_t mode)
 {
-    s_lightbar_until_us = esp_timer_get_time() + LIGHTBAR_DUR_US;
+    int64_t now = esp_timer_get_time();
+    if (mode == LB_MODE_POLICE) {
+        s_lightbar_mode = LB_MODE_POLICE;
+        s_lightbar_until_us = now + LIGHTBAR_POLICE_DUR_US;
+    } else if (mode == LB_MODE_ALPR) {
+        if (s_lightbar_mode == LB_MODE_POLICE && now < s_lightbar_until_us) {
+            return; /* never downgrade an active police/fleet strobe */
+        }
+        s_lightbar_mode = LB_MODE_ALPR;
+        s_lightbar_until_us = now + LIGHTBAR_ALPR_DUR_US;
+    }
 }
 
-/* Police-style pattern: top+left red / bottom+right blue, swap, white strobe. */
+/* Police/Fleet: top+left red / bottom+right blue, swap, white strobe.
+ * ALPR/Flock/Raven: alternating amber / red with brief off pulse. */
 static void lightbar_cb(lv_timer_t *t)
 {
     (void)t;
@@ -1850,18 +1800,32 @@ static void lightbar_cb(lv_timer_t *t)
     if (esp_timer_get_time() >= s_lightbar_until_us) {
         s_lightbar_until_us = 0;
         s_lightbar_step = 0;
+        s_lightbar_mode = LB_MODE_OFF;
         for (int i = 0; i < LB_COUNT; i++) lv_obj_add_flag(s_lightbar[i], LV_OBJ_FLAG_HIDDEN);
         return;
     }
 
-    static const uint8_t k_phase[] = { 0, 1, 0, 1, 2, 3, 2, 3 }; /* 0=A 1=B 2=white 3=off */
-    uint8_t ph = k_phase[s_lightbar_step++ % sizeof(k_phase)];
-    uint32_t a = C_LB_RED, b = C_LB_BLUE;
-    if (ph == 1) { a = C_LB_BLUE; b = C_LB_RED; }
-    if (ph == 2) { a = C_LB_WHITE; b = C_LB_WHITE; }
+    uint32_t a, b;
+    bool off = false;
+    if (s_lightbar_mode == LB_MODE_ALPR) {
+        static const uint8_t k_alpr_phase[] = { 0, 1, 0, 1, 0, 3, 1, 3 };
+        uint8_t ph = k_alpr_phase[s_lightbar_step++ % sizeof(k_alpr_phase)];
+        a = C_AMBER;
+        b = C_RED;
+        if (ph == 1) { a = C_RED; b = C_AMBER; }
+        if (ph == 3) { off = true; }
+    } else {
+        static const uint8_t k_phase[] = { 0, 1, 0, 1, 2, 3, 2, 3 }; /* 0=A 1=B 2=white 3=off */
+        uint8_t ph = k_phase[s_lightbar_step++ % sizeof(k_phase)];
+        a = C_LB_RED;
+        b = C_LB_BLUE;
+        if (ph == 1) { a = C_LB_BLUE; b = C_LB_RED; }
+        if (ph == 2) { a = C_LB_WHITE; b = C_LB_WHITE; }
+        if (ph == 3) { off = true; }
+    }
 
     for (int i = 0; i < LB_COUNT; i++) {
-        if (ph == 3) {
+        if (off) {
             lv_obj_add_flag(s_lightbar[i], LV_OBJ_FLAG_HIDDEN);
             continue;
         }
@@ -1869,6 +1833,62 @@ static void lightbar_cb(lv_timer_t *t)
         lv_obj_set_style_bg_color(s_lightbar[i], lv_color_hex(side_a ? a : b), 0);
         lv_obj_remove_flag(s_lightbar[i], LV_OBJ_FLAG_HIDDEN);
     }
+}
+
+static void build_net_page(lv_obj_t *page)
+{
+    /* Top card: Ethernet 100M (IP101) */
+    lv_obj_t *ec = mk_panel(page, 6, 6, 308, 194, C_PANEL, C_TEAL, 8);
+    mk_label(ec, &lv_font_montserrat_12, C_TEAL, LV_ALIGN_TOP_LEFT, 8, 5,
+             "ETHERNET 100M (IP101)");
+    s_eth_pill = mk_pill(ec, "DOWN", C_DIM);
+    lv_obj_align(s_eth_pill, LV_ALIGN_TOP_RIGHT, -8, 4);
+
+    lv_obj_t *b_scan = mk_action_pill(ec, "LAN SCAN", C_TEAL, eth_scan_cb, NULL);
+    lv_obj_set_pos(b_scan, 8, 28);
+    lv_obj_set_size(b_scan, 92, 24);
+
+    lv_obj_t *b_ping = mk_action_pill(ec, "PING GW", C_CYAN, eth_ping_cb, NULL);
+    lv_obj_set_pos(b_ping, 108, 28);
+    lv_obj_set_size(b_ping, 92, 24);
+
+    lv_obj_t *b_http = mk_action_pill(ec, "WEB OFF", C_AMBER, eth_http_cb, &s_eth_http_lbl);
+    lv_obj_set_pos(b_http, 208, 28);
+    lv_obj_set_size(b_http, 92, 24);
+
+    s_eth_info = mk_label(ec, &lv_font_montserrat_10, C_INK,
+                          LV_ALIGN_TOP_LEFT, 8, 58, "IP: --   GW: --\nMAC: --   HTTP: OFF");
+    lv_obj_set_width(s_eth_info, 292);
+
+    lv_obj_t *hbox = mk_panel(ec, 6, 90, 296, 98, C_BG, C_BORDER, 6);
+    lv_obj_add_flag(hbox, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(hbox, LV_DIR_VER);
+    s_eth_hosts = mk_label(hbox, &lv_font_montserrat_10, C_SUB,
+                           LV_ALIGN_TOP_LEFT, 6, 4, "Plug RJ45 cable for DHCP, Ping & ARP scan");
+    lv_obj_set_width(s_eth_hosts, 282);
+
+    /* Bottom card: USB 2.0 OTG Host */
+    lv_obj_t *uc = mk_panel(page, 6, 206, 308, 196, C_PANEL, C_SKY, 8);
+    mk_label(uc, &lv_font_montserrat_12, C_SKY, LV_ALIGN_TOP_LEFT, 8, 5,
+             "USB 2.0 OTG HOST");
+    s_usb_pill = mk_pill(uc, "IDLE", C_DIM);
+    lv_obj_align(s_usb_pill, LV_ALIGN_TOP_RIGHT, -8, 4);
+
+    lv_obj_t *b_cyc = mk_action_pill(uc, "CYCLE USB PWR", C_AMBER, usb_cycle_cb, NULL);
+    lv_obj_set_pos(b_cyc, 8, 28);
+    lv_obj_set_size(b_cyc, 128, 24);
+
+    s_usb_warn = mk_label(uc, &lv_font_montserrat_10, C_GREEN,
+                          LV_ALIGN_TOP_RIGHT, -8, 34, "NO HID ALERT");
+
+    s_usb_info = mk_label(uc, &lv_font_montserrat_10, C_INK,
+                          LV_ALIGN_TOP_LEFT, 8, 60,
+                          "USB-A port ready (HS 480M / FS 12M).\n"
+                          "Plug any USB device to inspect:\n"
+                          "VID:PID, power (mA), class, strings,\n"
+                          "and BadUSB/HID composite check.\n"
+                          "Logs saved to /sdcard/usb_log.csv");
+    lv_obj_set_width(s_usb_info, 292);
 }
 
 static void build_toast(lv_obj_t *scr)
@@ -1882,8 +1902,6 @@ static void build_toast(lv_obj_t *scr)
 
 static void build_ui(void)
 {
-    init_trig_lut();
-
     lv_obj_t *scr = lv_screen_active();
     lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_style_bg_color(scr, lv_color_hex(C_BG), 0);
@@ -1909,20 +1927,17 @@ static void build_ui(void)
     build_waterfall_page(s_pages[1]);
     build_wifi_page(s_pages[2]);
     build_ble_page(s_pages[3]);
-    build_zig_page(s_pages[4]);
+    build_nodes_page(s_pages[4]);
     build_sec_page(s_pages[5]);
+    build_net_page(s_pages[6]);
 
     build_hunt_modal(scr);
     build_toast(scr);
     build_lightbar();
 
-    draw_radar_frame();
-    draw_activity_graph();
-
     select_tab(0);
 
     lv_timer_create(ui_tick_cb, 400, NULL);
-    lv_timer_create(radar_anim_cb, 65, NULL);
     lv_timer_create(lightbar_cb, LIGHTBAR_STEP_MS, NULL);
 }
 
@@ -1974,20 +1989,21 @@ static void populate_cards(int filter_mode, bool sort_rssi, dev_card_t *pool, lv
             else if (is_5g)                      { badge = "5G"; }
             else                                 { badge = auth_short(d->auth); }
 
-            snprintf(meta, sizeof(meta), "CH%03u · %s · x%lu",
-                     (unsigned)d->channel, ven, (unsigned long)d->seen_count);
+            snprintf(meta, sizeof(meta), "CH%03u | %s | %s | x%lu",
+                     (unsigned)d->channel, src_tag(d->source_mask), ven,
+                     (unsigned long)d->seen_count);
         } else if (d->kind == RF_KIND_BLE) {
             if (d->surv_kind != SURV_NONE)        { accent = C_RED;     badge = oui_surv_badge((surv_kind_t)d->surv_kind); }
             else if (d->is_matter)                { accent = C_GREEN;   badge = "0xFFF6"; }
             else if (d->flags & RF_FLAG_WATCHLIST){ accent = C_RED;     badge = "WATCH"; }
-            else                                  { accent = C_MAGENTA; badge = "BLE5"; }
+            else                                  { accent = C_MAGENTA; badge = "BLE"; }
 
-            snprintf(meta, sizeof(meta), "%s · %02X:%02X:%02X · x%lu",
-                     ven, d->addr[3], d->addr[4], d->addr[5], (unsigned long)d->seen_count);
+            snprintf(meta, sizeof(meta), "%s | %s | x%lu",
+                     src_tag(d->source_mask), ven, (unsigned long)d->seen_count);
         } else {
             accent = (d->flags & RF_FLAG_WATCHLIST) ? C_RED : C_AMBER;
             badge = "15.4";
-            snprintf(meta, sizeof(meta), "CH%02u · %02X%02X:%02X%02X · x%lu",
+            snprintf(meta, sizeof(meta), "CH%02u | %02X%02X:%02X%02X | x%lu",
                      (unsigned)d->channel, d->addr[0], d->addr[1],
                      d->addr[2], d->addr[3], (unsigned long)d->seen_count);
         }
@@ -2011,14 +2027,6 @@ static void set_pill_state(lv_obj_t *pill, const char *txt, uint32_t col)
     lv_obj_set_style_border_color(pill, lv_color_hex(col), 0);
 }
 
-static void radar_anim_cb(lv_timer_t *t)
-{
-    (void)t;
-    if (s_active_tab != 0 || s_hunt_open) return;
-    s_radar_deg = (s_radar_deg + 9) % 360;
-    draw_radar_frame();
-}
-
 static void ui_tick_cb(lv_timer_t *t)
 {
     (void)t;
@@ -2032,21 +2040,22 @@ static void ui_tick_cb(lv_timer_t *t)
     wardrive_stats_t s = wardrive_get_stats();
     rf_summary_t sum;
     rf_bands_t bands;
+    int rt = s_req_tab;
+    if (rt >= 0 && rt < TAB_COUNT) {
+        s_req_tab = -1;
+        select_tab(rt);
+    }
+
     rf_intel_get_summary(&sum);
     rf_intel_get_bands(&bands);
 
-    if (s_radar_live) {
-        char lb[24];
-        if (sum.live_nodes > WARDRIVE_FEED_MAX) {
-            snprintf(lb, sizeof(lb), "LIVE %lu (TOP%d)", (unsigned long)sum.live_nodes, WARDRIVE_FEED_MAX);
-        } else {
-            snprintf(lb, sizeof(lb), "LIVE %lu", (unsigned long)sum.live_nodes);
-        }
-        lv_label_set_text(s_radar_live, lb);
-    }
-
     bool c5_ok = c5_link_online();
     uint32_t c6_rx = c6_sdio_rx_frames();
+    node_hub_status_t hub;
+    node_info_t n1;
+    node_fleet_get_hub(&hub);
+    node_fleet_get_node(1, &n1);
+    uint8_t n_online = node_fleet_online_count();
     char b[112];
 
     /* Top bar */
@@ -2062,33 +2071,58 @@ static void ui_tick_cb(lv_timer_t *t)
 
     bool gps_fix = wardrive_has_fix();
     bool gps_up  = gps_online();
-    set_pill_state(s_pill_c6, "C6", c6_rx > 0 ? C_GREEN : C_AMBER);
+    set_pill_state(s_pill_c6, "C6", hub.online ? C_GREEN : (c6_rx > 0 ? C_AMBER : C_DIM));
     set_pill_state(s_pill_c5, "C5", c5_ok ? C_GREEN : (c5_link_rx_bytes() > 0 ? C_AMBER : C_DIM));
     set_pill_state(s_pill_nrf, "NRF", nrf_link_online() ? C_GREEN : (nrf_link_rx_bytes() > 0 ? C_AMBER : C_DIM));
+    set_pill_state(s_pill_n1, "N1", n1.online ? C_GREEN : (n1.ever_seen ? C_AMBER : C_DIM));
     set_pill_state(s_pill_gps, "GPS", gps_fix ? C_GREEN : (gps_up ? C_AMBER : C_DIM));
     set_pill_state(s_pill_sd, "SD", s.sd_error ? C_RED : (sdcard_mounted() ? C_GREEN : C_DIM));
 
-    /* OPS telemetry */
-    uint32_t vals[4] = { s.wifi_unique, s.ble_unique, s.matter_unique, s.zigbee_unique };
+    /* OPS telemetry: LIVE IN-RANGE counts (30 s window) + online node count */
+    uint32_t live_w24 = (sum.live_wifi >= sum.live_wifi_5g) ? (sum.live_wifi - sum.live_wifi_5g) : 0;
+    uint32_t vals[4] = { live_w24, sum.live_wifi_5g, sum.live_ble, n_online };
     uint32_t vmax = 10;
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 3; i++) {
         if (vals[i] > vmax) vmax = vals[i];
     }
     for (int i = 0; i < 4; i++) {
         snprintf(b, sizeof(b), "%lu", (unsigned long)vals[i]);
         lv_label_set_text(s_stat_val[i], b);
-        int bw = (int)((vals[i] * 113U) / vmax);
+        uint32_t denom = (i == 3) ? 4U : vmax;
+        int bw = (int)((vals[i] * 133U) / denom);
+        if (bw > 133) bw = 133;
         if (vals[i] > 0 && bw < 6) bw = 6;
         lv_obj_set_width(s_stat_bar[i], bw);
     }
-    snprintf(b, sizeof(b), "5G: %lu", (unsigned long)s.wifi_5g_unique);
+    snprintf(b, sizeof(b), "TOT:%lu", (unsigned long)sum.live_wifi);
     lv_label_set_text(s_stat_sub_wifi, b);
+    if (n1.online) {
+        snprintf(b, sizeof(b), "N1 %ddB", (int)n1.link_rssi);
+        lv_obj_set_style_text_color(s_stat_sub_nodes, lv_color_hex(C_GREEN), 0);
+    } else if (n1.ever_seen) {
+        snprintf(b, sizeof(b), "N1 %lus", (unsigned long)n1.last_seen_age_s);
+        lv_obj_set_style_text_color(s_stat_sub_nodes, lv_color_hex(C_AMBER), 0);
+    } else {
+        snprintf(b, sizeof(b), "N1 WAIT");
+        lv_obj_set_style_text_color(s_stat_sub_nodes, lv_color_hex(C_SUB), 0);
+    }
+    lv_label_set_text(s_stat_sub_nodes, b);
 
-    snprintf(b, sizeof(b), "PPS:%lu  OBS:%lu  SWP:%lu",
-             (unsigned long)sum.pps, (unsigned long)s.observations, (unsigned long)s.wifi_sweeps);
+    uint32_t total_logged = s.wifi_unique + s.ble_unique + s.zigbee_unique;
+    snprintf(b, sizeof(b), "LIVE:%lu  LOG:%lu",
+             (unsigned long)sum.live_nodes, (unsigned long)total_logged);
     lv_label_set_text(s_act_meta, b);
 
-    snprintf(b, sizeof(b), "RX:%lu", (unsigned long)c6_rx);
+    if (hub.online) {
+        snprintf(b, sizeof(b), "HUB CH%u", (unsigned)(hub.hub_channel ? hub.hub_channel : 1));
+        lv_obj_set_style_text_color(s_c6_sub, lv_color_hex(C_GREEN), 0);
+    } else if (c6_rx > 0) {
+        snprintf(b, sizeof(b), "LEGACY");
+        lv_obj_set_style_text_color(s_c6_sub, lv_color_hex(C_AMBER), 0);
+    } else {
+        snprintf(b, sizeof(b), "WAIT");
+        lv_obj_set_style_text_color(s_c6_sub, lv_color_hex(C_DIM), 0);
+    }
     lv_label_set_text(s_c6_sub, b);
 
     if (c5_ok) {
@@ -2119,26 +2153,57 @@ static void ui_tick_cb(lv_timer_t *t)
                  oui_surv_badge((surv_kind_t)sum.latest_surv.surv_kind),
                  (int)sum.latest_surv.rssi, id);
         show_toast_dur(tmsg, C_RED, 4500000LL);
-        if (sum.latest_surv.surv_kind == SURV_AXON) lightbar_trigger();
+        if (sum.latest_surv.surv_kind == SURV_AXON || sum.latest_surv.surv_kind == SURV_FLEET) {
+            lightbar_trigger(LB_MODE_POLICE);
+        } else {
+            lightbar_trigger(LB_MODE_ALPR);
+        }
     }
-    /* Also catch a new Axon node whose alert was masked by another hit in the same tick. */
-    if (sum.axon_cnt > s_last_axon_cnt) lightbar_trigger();
-    s_last_axon_cnt = sum.axon_cnt;
+    /* Also catch a new Axon/Fleet node whose alert was masked by another hit in the same tick. */
+    if (sum.axon_cnt > s_last_axon_cnt || sum.fleet_cnt > s_last_fleet_cnt) {
+        lightbar_trigger(LB_MODE_POLICE);
+    }
+    s_last_axon_cnt  = sum.axon_cnt;
+    s_last_fleet_cnt = sum.fleet_cnt;
 
     alpr_nearest_t near = {0};
     double plat = 0.0, plon = 0.0;
     bool have_poi = wardrive_get_position(&plat, &plon) &&
                     alpr_db_nearest(plat, plon, &near) && near.dist_m <= 400;
     if (have_poi && near.dist_m <= 250) {
-        if (!s_seen_gps_poi) {
-            s_seen_gps_poi = true;
+        if (near.poi_idx != s_last_gps_poi_idx) {
+            s_last_gps_poi_idx = near.poi_idx;
             char pmsg[64];
             snprintf(pmsg, sizeof(pmsg), "%s %lum %s",
                      alpr_brand_name(near.brand), (unsigned long)near.dist_m, near.cardinal);
             show_toast_dur(pmsg, near.dist_m <= 150 ? C_RED : C_AMBER, 4500000LL);
+            lightbar_trigger(LB_MODE_ALPR);
+            wardrive_log_alert("GPS_ALPR", alpr_brand_name(near.brand), (int)near.dist_m);
         }
-    } else {
-        s_seen_gps_poi = false;
+    } else if (!have_poi || near.dist_m > 320) {
+        s_last_gps_poi_idx = UINT32_MAX;
+    }
+
+    /* Refresh 4 big FLOCK / AXON / FLEET / RAVEN counter tiles */
+    {
+        static const uint32_t s_accts[4] = { C_AMBER, C_RED, C_SKY, C_MAGENTA };
+        static const uint8_t  s_kinds[4] = { SURV_FLOCK, SURV_AXON, SURV_FLEET, SURV_RAVEN };
+        uint32_t scnts[4] = { sum.flock_cnt, sum.axon_cnt, sum.fleet_cnt, sum.raven_cnt };
+        bool rf_live = (sum.latest_surv.valid && sum.latest_surv.age_s <= 45U);
+        for (int i = 0; i < 4; i++) {
+            snprintf(b, sizeof(b), "%lu", (unsigned long)scnts[i]);
+            lv_label_set_text(s_surv_cnt[i], b);
+            bool active_hit = (rf_live && sum.latest_surv.surv_kind == s_kinds[i]) ||
+                              (i == 0 && have_poi && !rf_live);
+            bool lit = active_hit || scnts[i] > 0;
+            uint32_t bcol = active_hit ? (s_rec_blink ? C_RED : s_accts[i]) :
+                            (scnts[i] > 0 ? s_accts[i] : C_BORDER);
+            lv_obj_set_style_border_width(s_surv_box[i], lit ? 2 : 1, 0);
+            lv_obj_set_style_border_color(s_surv_box[i], lv_color_hex(bcol), 0);
+            lv_obj_set_style_text_color(s_surv_lbl[i], lv_color_hex(s_accts[i]), 0);
+            lv_obj_set_style_text_color(s_surv_cnt[i],
+                lv_color_hex(active_hit ? C_RED : (scnts[i] > 0 ? C_INK : C_SUB)), 0);
+        }
     }
 
     if (sum.latest_surv.valid && sum.latest_surv.age_s <= 45U) {
@@ -2146,6 +2211,12 @@ static void ui_tick_cb(lv_timer_t *t)
         lv_obj_set_style_border_color(s_surv_card, lv_color_hex(col), 0);
         lv_obj_set_style_bg_color(s_surv_stripe, lv_color_hex(col), 0);
         set_pill_state(s_surv_pill, "ALERT!", C_RED);
+
+        snprintf(b, sizeof(b), "%s %ddB",
+                 oui_surv_label((surv_kind_t)sum.latest_surv.surv_kind),
+                 (int)sum.latest_surv.rssi);
+        lv_obj_set_style_text_color(s_surv_head, lv_color_hex(col), 0);
+        lv_label_set_text(s_surv_head, b);
 
         char id[24];
         if (sum.latest_surv.name[0]) {
@@ -2155,24 +2226,25 @@ static void ui_tick_cb(lv_timer_t *t)
                      sum.latest_surv.addr[0], sum.latest_surv.addr[1], sum.latest_surv.addr[2],
                      sum.latest_surv.addr[3], sum.latest_surv.addr[4], sum.latest_surv.addr[5]);
         }
-        snprintf(b, sizeof(b), "%s %s %ddB (%lus)\nFLK:%lu AXN:%lu RVN:%lu  TAP HUNT",
-                 oui_surv_label((surv_kind_t)sum.latest_surv.surv_kind),
-                 id, (int)sum.latest_surv.rssi, (unsigned long)sum.latest_surv.age_s,
-                 (unsigned long)sum.flock_cnt, (unsigned long)sum.axon_cnt,
-                 (unsigned long)sum.raven_cnt);
+        snprintf(b, sizeof(b), "%s (%lus) - TAP HUNT",
+                 id, (unsigned long)sum.latest_surv.age_s);
         lv_obj_set_style_text_color(s_surv_body, lv_color_hex(C_INK), 0);
         lv_label_set_text(s_surv_body, b);
     } else if (have_poi) {
         uint32_t col = near.dist_m <= 150 ? C_RED : C_AMBER;
         lv_obj_set_style_border_color(s_surv_card, lv_color_hex(col), 0);
         lv_obj_set_style_bg_color(s_surv_stripe, lv_color_hex(col), 0);
+
         snprintf(b, sizeof(b), "%lum %s", (unsigned long)near.dist_m, near.cardinal);
         set_pill_state(s_surv_pill, b, col);
-        snprintf(b, sizeof(b), "GPS %s %lum %s (HDG:%s)\nFLK:%lu AXN:%lu RVN:%lu  DB:%lu",
-                 alpr_brand_name(near.brand), (unsigned long)near.dist_m, near.cardinal,
+
+        snprintf(b, sizeof(b), "%s", alpr_brand_name(near.brand));
+        lv_obj_set_style_text_color(s_surv_head, lv_color_hex(col), 0);
+        lv_label_set_text(s_surv_head, b);
+
+        snprintf(b, sizeof(b), "GPS ALPR | HDG:%s | %lu DB",
                  near.dir_deg <= 360 ? "DIR" : "--",
-                 (unsigned long)sum.flock_cnt, (unsigned long)sum.axon_cnt,
-                 (unsigned long)sum.raven_cnt, (unsigned long)alpr_db_count());
+                 (unsigned long)alpr_db_count());
         lv_obj_set_style_text_color(s_surv_body, lv_color_hex(C_INK), 0);
         lv_label_set_text(s_surv_body, b);
     } else {
@@ -2180,24 +2252,37 @@ static void ui_tick_cb(lv_timer_t *t)
         uint32_t col = total_surv > 0 ? C_AMBER : C_GREEN;
         lv_obj_set_style_border_color(s_surv_card, lv_color_hex(total_surv > 0 ? C_AMBER : C_BORDER), 0);
         lv_obj_set_style_bg_color(s_surv_stripe, lv_color_hex(col), 0);
+
         if (total_surv > 0) {
-            snprintf(b, sizeof(b), "%lu HIT", (unsigned long)total_surv);
+            snprintf(b, sizeof(b), "%lu HITS", (unsigned long)total_surv);
             set_pill_state(s_surv_pill, b, C_AMBER);
+            snprintf(b, sizeof(b), "SURVEILLANCE [%lu]", (unsigned long)total_surv);
+            lv_obj_set_style_text_color(s_surv_head, lv_color_hex(C_AMBER), 0);
         } else {
-            set_pill_state(s_surv_pill, "CLEAR", C_GREEN);
+            set_pill_state(s_surv_pill, "ALL CLEAR", C_GREEN);
+            snprintf(b, sizeof(b), "SURVEILLANCE");
+            lv_obj_set_style_text_color(s_surv_head, lv_color_hex(C_INK), 0);
         }
-        char gps_surv[24];
-        if (gps_fix) {
+        lv_label_set_text(s_surv_head, b);
+
+        char ant[24];
+        gps_antenna_status(ant, sizeof(ant));
+        uint8_t max_snr = gps_max_snr();
+
+        char gps_surv[32];
+        if (strstr(ant, "OPEN") != NULL) {
+            snprintf(gps_surv, sizeof(gps_surv), "GPS ANT OPEN");
+        } else if (strstr(ant, "SHORT") != NULL) {
+            snprintf(gps_surv, sizeof(gps_surv), "GPS ANT SHORT");
+        } else if (gps_fix) {
             snprintf(gps_surv, sizeof(gps_surv), "GPS ARMED (%uS)", (unsigned)gps_sats_tracked());
         } else if (gps_up) {
-            snprintf(gps_surv, sizeof(gps_surv), "GPS SKY (%uSAT)", (unsigned)gps_sats_in_view());
+            snprintf(gps_surv, sizeof(gps_surv), "GPS SKY (%uS %udB)",
+                     (unsigned)gps_sats_in_view(), (unsigned)max_snr);
         } else {
             snprintf(gps_surv, sizeof(gps_surv), "WAIT GPS");
         }
-        snprintf(b, sizeof(b), "FLK:%lu  AXN:%lu  RVN:%lu  FLT:%lu\nSD POIS:%lu  %s",
-                 (unsigned long)sum.flock_cnt, (unsigned long)sum.axon_cnt,
-                 (unsigned long)sum.raven_cnt, (unsigned long)sum.fleet_cnt,
-                 (unsigned long)alpr_db_count(), gps_surv);
+        snprintf(b, sizeof(b), "%s | %lu ALPR POIS", gps_surv, (unsigned long)alpr_db_count());
         lv_obj_set_style_text_color(s_surv_body, lv_color_hex(C_SUB), 0);
         lv_label_set_text(s_surv_body, b);
     }
@@ -2212,11 +2297,20 @@ static void ui_tick_cb(lv_timer_t *t)
         lv_obj_set_style_border_color(s_rec_btn, lv_color_hex(C_CYAN), 0);
     }
 
-    char gps_sess[20];
-    if (gps_fix) {
+    char ant[24];
+    gps_antenna_status(ant, sizeof(ant));
+    uint8_t max_snr = gps_max_snr();
+
+    char gps_sess[24];
+    if (strstr(ant, "OPEN") != NULL) {
+        snprintf(gps_sess, sizeof(gps_sess), "ANT OPEN");
+    } else if (strstr(ant, "SHORT") != NULL) {
+        snprintf(gps_sess, sizeof(gps_sess), "ANT SHORT");
+    } else if (gps_fix) {
         snprintf(gps_sess, sizeof(gps_sess), "FIX %uSAT", (unsigned)gps_sats_tracked());
     } else if (gps_up) {
-        snprintf(gps_sess, sizeof(gps_sess), "SKY %uSAT", (unsigned)gps_sats_in_view());
+        snprintf(gps_sess, sizeof(gps_sess), "SKY %uS %udB",
+                 (unsigned)gps_sats_in_view(), (unsigned)max_snr);
     } else {
         snprintf(gps_sess, sizeof(gps_sess), "NO GPS");
     }
@@ -2230,8 +2324,8 @@ static void ui_tick_cb(lv_timer_t *t)
 
     /* Always keep waterfall scrolling in background, draw live trace if visible */
     step_waterfall_and_trace(&bands, s_active_tab == 1);
-    snprintf(b, sizeof(b), "BEST 2.4:%u 5G:%u Z:%u",
-             (unsigned)bands.best_ch_24, (unsigned)bands.best_ch_5g, (unsigned)bands.best_ch_zig);
+    snprintf(b, sizeof(b), "BEST 2.4:%u  5G:%u",
+             (unsigned)bands.best_ch_24, (unsigned)bands.best_ch_5g);
     lv_label_set_text(s_wf_advisor, b);
 
     /* Headers + active tab graphics */
@@ -2239,14 +2333,40 @@ static void ui_tick_cb(lv_timer_t *t)
              (unsigned long)s.wifi_unique, (unsigned long)s.wifi_5g_unique);
     lv_label_set_text(s_wifi_hdr, b);
 
-    snprintf(b, sizeof(b), "%lu DEVS (MTR:%lu)",
-             (unsigned long)s.ble_unique, (unsigned long)s.matter_unique);
+    snprintf(b, sizeof(b), "%lu DEVS", (unsigned long)s.ble_unique);
     lv_label_set_text(s_ble_hdr, b);
-    lv_label_set_text(s_ble_filt_lbl, s_ble_only_matter ? "MTR 0xFFF6" : "ALL BLE");
 
-    snprintf(b, sizeof(b), "802.15.4: %lu", (unsigned long)s.zigbee_unique);
-    lv_label_set_text(s_zig_hdr, b);
-    set_pill_state(s_zig_badge, c5_ok ? "C5 OK" : "NO C5", c5_ok ? C_GREEN : C_RED);
+    if (hub.online) {
+        snprintf(b, sizeof(b), "CH%u HUB", (unsigned)(hub.hub_channel ? hub.hub_channel : 1));
+        set_pill_state(s_hub_badge, b, C_GREEN);
+    } else if (c6_rx > 0) {
+        set_pill_state(s_hub_badge, "LEGACY C6", C_AMBER);
+    } else {
+        set_pill_state(s_hub_badge, "NO SDIO", C_RED);
+    }
+
+    if (n1.online) {
+        snprintf(b, sizeof(b), "ONLINE %ddBm", (int)n1.link_rssi);
+        lv_obj_set_style_text_color(s_n1_state_lbl, lv_color_hex(C_GREEN), 0);
+    } else if (n1.ever_seen) {
+        snprintf(b, sizeof(b), "STALE %lus", (unsigned long)n1.last_seen_age_s);
+        lv_obj_set_style_text_color(s_n1_state_lbl, lv_color_hex(C_AMBER), 0);
+    } else {
+        snprintf(b, sizeof(b), "WAITING");
+        lv_obj_set_style_text_color(s_n1_state_lbl, lv_color_hex(C_AMBER), 0);
+    }
+    lv_label_set_text(s_n1_state_lbl, b);
+
+    snprintf(b, sizeof(b), "2.4G:%lu  BLE:%lu  SWP:%lu  OBS:%lu",
+             (unsigned long)n1.wifi_aps, (unsigned long)n1.ble_devs,
+             (unsigned long)n1.sweeps, (unsigned long)n1.rx_obs);
+    lv_label_set_text(s_n1_stats_lbl, b);
+
+    snprintf(b, sizeof(b), "MAC:%02X:%02X:%02X:%02X:%02X:%02X  HUB RX:%lu",
+             n1.node_mac[0], n1.node_mac[1], n1.node_mac[2],
+             n1.node_mac[3], n1.node_mac[4], n1.node_mac[5],
+             (unsigned long)hub.espnow_rx_pkts);
+    lv_label_set_text(s_n1_mac_lbl, b);
 
     if (s_hunt_open) {
         refresh_hunt_modal();
@@ -2254,7 +2374,77 @@ static void ui_tick_cb(lv_timer_t *t)
     }
 
     if (s_active_tab == 0) {
-        draw_activity_graph();
+        rf_node_t cands[48];
+        size_t cn = rf_intel_query(RF_FILTER_ALL, true, cands, 48);
+        uint32_t now_s = (uint32_t)(esp_timer_get_time() / 1000000LL);
+        int picks[3] = { -1, -1, -1 };
+        int pick_n = 0;
+
+        /* Pass 1: surveillance hits heard within RF_LIVE_WINDOW_S */
+        for (size_t i = 0; i < cn && pick_n < 3; i++) {
+            uint32_t age = (now_s >= cands[i].last_s) ? (now_s - cands[i].last_s) : 0;
+            if (age > RF_LIVE_WINDOW_S) continue;
+            if (cands[i].surv_kind != SURV_NONE) {
+                picks[pick_n++] = (int)i;
+            }
+        }
+        /* Pass 2: strongest remaining live nodes */
+        for (size_t i = 0; i < cn && pick_n < 3; i++) {
+            uint32_t age = (now_s >= cands[i].last_s) ? (now_s - cands[i].last_s) : 0;
+            if (age > RF_LIVE_WINDOW_S) continue;
+            bool dup = false;
+            for (int k = 0; k < pick_n; k++) {
+                if (picks[k] == (int)i) { dup = true; break; }
+            }
+            if (!dup) picks[pick_n++] = (int)i;
+        }
+
+        if (pick_n == 0) lv_obj_remove_flag(s_hot_empty, LV_OBJ_FLAG_HIDDEN);
+        else             lv_obj_add_flag(s_hot_empty, LV_OBJ_FLAG_HIDDEN);
+
+        for (int k = 0; k < 3; k++) {
+            hot_row_t *r = &s_hot_rows[k];
+            if (k >= pick_n) {
+                r->valid = false;
+                lv_obj_add_flag(r->row, LV_OBJ_FLAG_HIDDEN);
+                continue;
+            }
+            const rf_node_t *d = &cands[picks[k]];
+            r->valid = true;
+            memcpy(r->addr, d->addr, 6);
+            r->kind = d->kind;
+            lv_obj_remove_flag(r->row, LV_OBJ_FLAG_HIDDEN);
+
+            uint32_t col = C_CYAN;
+            const char *bdg = "2.4";
+            if (d->surv_kind != SURV_NONE) {
+                col = C_RED;
+                bdg = oui_surv_badge((surv_kind_t)d->surv_kind);
+            } else if (d->kind == RF_KIND_ZIGBEE) {
+                col = C_AMBER; bdg = "ZIG";
+            } else if (d->is_matter) {
+                col = C_GREEN; bdg = "MTR";
+            } else if (d->kind == RF_KIND_BLE) {
+                col = C_MAGENTA; bdg = "BLE";
+            } else if (d->channel > 14) {
+                col = C_SKY; bdg = "5G";
+            }
+
+            lv_obj_set_style_bg_color(r->stripe, lv_color_hex(col), 0);
+            lv_obj_set_style_text_color(r->badge, lv_color_hex(col), 0);
+            lv_label_set_text(r->badge, bdg);
+
+            char ttl[WARDRIVE_NAME_LEN];
+            if (d->name[0]) snprintf(ttl, sizeof(ttl), "%s", d->name);
+            else snprintf(ttl, sizeof(ttl), "%02X:%02X:%02X:%02X:%02X:%02X",
+                          d->addr[0], d->addr[1], d->addr[2],
+                          d->addr[3], d->addr[4], d->addr[5]);
+            lv_label_set_text(r->title, ttl);
+
+            uint32_t age = (now_s >= d->last_s) ? (now_s - d->last_s) : 0;
+            snprintf(b, sizeof(b), "%ddB %lus", (int)d->cur_rssi, (unsigned long)age);
+            lv_label_set_text(r->meta, b);
+        }
     } else if (s_active_tab == 2) {
         draw_wifi_spectrum(&bands);
     } else if (s_active_tab == 3) {
@@ -2262,7 +2452,7 @@ static void ui_tick_cb(lv_timer_t *t)
         wardrive_get_spectrum(&sp);
         draw_ble_proximity(&sp);
     } else if (s_active_tab == 4) {
-        draw_zig_spectrum(&bands);
+        /* NODES tab refreshed in list block below */
     } else if (s_active_tab == 5) {
         draw_sec_bar(&sum);
         uint32_t threats = sum.open_cnt + sum.wep_cnt + sum.evil_twin_cnt + sum.watchlist_cnt;
@@ -2293,6 +2483,93 @@ static void ui_tick_cb(lv_timer_t *t)
                 lv_obj_set_width(s_ven_bar[i], 2);
             }
         }
+    } else if (s_active_tab == 6) {
+        eth_status_t es;
+        eth_tools_get_status(&es);
+        if (es.has_ip) {
+            set_pill_state(s_eth_pill, "DHCP OK", C_GREEN);
+        } else if (es.link_up) {
+            snprintf(b, sizeof(b), "%uM %s", (unsigned)es.speed_mbps, es.full_duplex ? "FD" : "HD");
+            set_pill_state(s_eth_pill, b, C_AMBER);
+        } else {
+            set_pill_state(s_eth_pill, es.inited ? "DOWN" : "ERR", es.inited ? C_DIM : C_RED);
+        }
+        lv_label_set_text(s_eth_http_lbl, es.http_running ? "WEB ON" : "WEB OFF");
+        lv_obj_set_style_text_color(s_eth_http_lbl,
+            lv_color_hex(es.http_running ? C_GREEN : C_AMBER), 0);
+
+        char eth_buf[140];
+        snprintf(eth_buf, sizeof(eth_buf),
+                 "IP:%s  GW:%s\nMAC:%02X:%02X:%02X:%02X:%02X:%02X  HTTP:%s",
+                 es.has_ip ? es.ip : "--",
+                 es.has_ip ? es.gw : "--",
+                 es.mac[0], es.mac[1], es.mac[2], es.mac[3], es.mac[4], es.mac[5],
+                 es.http_running ? ":80 ON" : "OFF");
+        lv_label_set_text(s_eth_info, eth_buf);
+
+        char hbuf[768];
+        int o = snprintf(hbuf, sizeof(hbuf), "%s%s\n",
+                         es.ping_summary[0] ? es.ping_summary : "NO PING",
+                         es.scan_running ? "  [SCANNING...]" : "");
+        if (es.host_count == 0) {
+            snprintf(hbuf + o, sizeof(hbuf) - (size_t)o,
+                     es.has_ip ? "Tap LAN SCAN to sweep /24 subnet" :
+                                 "Plug RJ45 cable for DHCP, Ping & ARP scan");
+        } else {
+            for (int i = 0; i < (int)es.host_count && o + 48 < (int)sizeof(hbuf); i++) {
+                const uint8_t *ipb = (const uint8_t *)&es.hosts[i].ip_be;
+                const uint8_t *m = es.hosts[i].mac;
+                o += snprintf(hbuf + o, sizeof(hbuf) - (size_t)o,
+                              "%u.%u.%u.%u %02X:%02X:%02X %s\n",
+                              ipb[0], ipb[1], ipb[2], ipb[3],
+                              m[3], m[4], m[5],
+                              es.hosts[i].vendor ? es.hosts[i].vendor : "");
+            }
+        }
+        lv_label_set_text(s_eth_hosts, hbuf);
+
+        usb_status_t us;
+        usb_tools_get_status(&us);
+        if (!us.host_ready) {
+            set_pill_state(s_usb_pill, "ERR", C_RED);
+        } else if (us.dev.connected) {
+            const char *sp = (us.dev.speed == 2) ? "HS 480M" :
+                             (us.dev.speed == 1) ? "FS 12M" : "LS 1.5M";
+            set_pill_state(s_usb_pill, us.dev.badusb_warn ? "HID WARN!" : sp,
+                           us.dev.badusb_warn ? C_RED : C_GREEN);
+        } else {
+            set_pill_state(s_usb_pill, "IDLE", C_DIM);
+        }
+
+        if (us.dev.connected) {
+            lv_label_set_text(s_usb_warn, us.dev.badusb_warn ? "BADUSB/HID CHECK!" : "OK (NON-HID)");
+            lv_obj_set_style_text_color(s_usb_warn,
+                lv_color_hex(us.dev.badusb_warn ? C_RED : C_GREEN), 0);
+
+            char ubuf[260];
+            snprintf(ubuf, sizeof(ubuf),
+                     "PROD: %s\nMFR:  %s\nVID:PID %04X:%04X  PWR:%umA  IF:%u\n"
+                     "CLASS: %s\nSER: %s\nPLUG EVENTS: %lu",
+                     us.dev.product[0] ? us.dev.product : "(none)",
+                     us.dev.mfr[0] ? us.dev.mfr : "(none)",
+                     (unsigned)us.dev.vid, (unsigned)us.dev.pid,
+                     (unsigned)us.dev.max_power_ma, (unsigned)us.dev.num_ifaces,
+                     us.dev.cls_label,
+                     us.dev.serial[0] ? us.dev.serial : "(none)",
+                     (unsigned long)us.plug_events);
+            lv_label_set_text(s_usb_info, ubuf);
+        } else {
+            char wbuf[32];
+            snprintf(wbuf, sizeof(wbuf), "PLUGS:%lu", (unsigned long)us.plug_events);
+            lv_label_set_text(s_usb_warn, wbuf);
+            lv_obj_set_style_text_color(s_usb_warn, lv_color_hex(C_SUB), 0);
+            lv_label_set_text(s_usb_info,
+                "USB-A port ready (HS 480M / FS 12M).\n"
+                "Plug any USB device to inspect:\n"
+                "VID:PID, power (mA), class, strings,\n"
+                "and BadUSB/HID composite check.\n"
+                "Logs saved to /sdcard/usb_log.csv");
+        }
     }
 
     /* Refresh active list every 2nd tick (800 ms) so RSSI/seen counts stay live */
@@ -2300,10 +2577,9 @@ static void ui_tick_cb(lv_timer_t *t)
         if (s_active_tab == 2) {
             populate_cards(RF_FILTER_WIFI, s_wifi_sort_rssi, s_wifi_cards, s_wifi_empty);
         } else if (s_active_tab == 3) {
-            populate_cards(s_ble_only_matter ? RF_FILTER_MATTER : RF_FILTER_BLE,
-                           s_ble_sort_rssi, s_ble_cards, s_ble_empty);
+            populate_cards(RF_FILTER_BLE, s_ble_sort_rssi, s_ble_cards, s_ble_empty);
         } else if (s_active_tab == 4) {
-            populate_cards(RF_FILTER_ZIGBEE, s_zig_sort_rssi, s_zig_cards, s_zig_empty);
+            populate_cards(RF_FILTER_NODE1, true, s_node_cards, s_node_empty);
         } else if (s_active_tab == 5) {
             populate_cards(RF_FILTER_NOTABLE, true, s_sec_cards, s_sec_empty);
         }

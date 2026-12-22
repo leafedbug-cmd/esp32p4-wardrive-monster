@@ -1,4 +1,6 @@
+#include "esp_event.h"
 #include "esp_log.h"
+#include "esp_netif.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -7,10 +9,13 @@
 #include "c5_link.h"
 #include "c6_sdio.h"
 #include "display.h"
+#include "eth_tools.h"
 #include "gps.h"
+#include "node_fleet.h"
 #include "nrf_link.h"
 #include "rf_intel.h"
 #include "sdcard.h"
+#include "usb_tools.h"
 #include "wardrive.h"
 
 static const char *TAG = "main";
@@ -19,7 +24,8 @@ void app_main(void)
 {
     ESP_LOGI(TAG, "wardrive monster starting");
 
-    /* 0. PSRAM-backed RF intelligence engine (4096 nodes, OUI, decay, audit). */
+    /* 0. PSRAM-backed RF intelligence engine (8192 nodes, OUI, decay, audit). */
+    node_fleet_init();
     if (rf_intel_init() != ESP_OK) {
         ESP_LOGW(TAG, "RF intel init failed");
     }
@@ -59,6 +65,16 @@ void app_main(void)
      *    START/STOP button on the screen toggles it afterwards. */
     if (sdcard_mounted()) wardrive_start();
 
+    /* 7. Ethernet 100M + USB 2.0 OTG Host tools. */
+    esp_netif_init();
+    esp_event_loop_create_default();
+    if (eth_tools_start() != ESP_OK) {
+        ESP_LOGW(TAG, "Ethernet tools unavailable");
+    }
+    if (usb_tools_start() != ESP_OK) {
+        ESP_LOGW(TAG, "USB Host tools unavailable");
+    }
+
     ESP_LOGI(TAG, "up: scanning C6 SDIO + C5 UART2, logging to %s", SD_MOUNT_POINT);
 
     /* Periodic 1 Hz intel decay + 10 s telemetry summary. */
@@ -71,22 +87,31 @@ void app_main(void)
         wardrive_stats_t s = wardrive_get_stats();
         rf_summary_t sum;
         rf_intel_get_summary(&sum);
+        gps_diag_t gd;
+        gps_get_diag(&gd);
+        node_hub_status_t hub;
+        node_info_t n1;
+        node_fleet_get_hub(&hub);
+        node_fleet_get_node(1, &n1);
         uint32_t alerts = sum.open_cnt + sum.wep_cnt + sum.evil_twin_cnt + sum.watchlist_cnt;
-        ESP_LOGI(TAG, "wifi=%lu(5g=%lu) ble=%lu(mtr=%lu) zig=%lu nodes=%lu pps=%lu open=%lu alerts=%lu seen=%lu sweeps=%lu c6_rx=%lu c5=%s(%luB) nrf=%s(%luB) gps=%s(%usat,%luB) sd_free=%luMB %s",
+        ESP_LOGI(TAG, "wifi=%lu(5g=%lu) ble=%lu nodes=%lu pps=%lu open=%lu alerts=%lu seen=%lu sweeps=%lu c6=%s(%lu) n1=%s c5=%s(%luB) nrf=%s(%luB) gps=%s(%usat,%udB,%s,%luB) sd_free=%luMB %s",
                  (unsigned long)s.wifi_unique, (unsigned long)s.wifi_5g_unique,
-                 (unsigned long)s.ble_unique, (unsigned long)s.matter_unique,
-                 (unsigned long)s.zigbee_unique,
+                 (unsigned long)s.ble_unique,
                  (unsigned long)sum.total_nodes, (unsigned long)sum.pps,
                  (unsigned long)sum.open_cnt, (unsigned long)alerts,
                  (unsigned long)s.observations, (unsigned long)s.wifi_sweeps,
+                 hub.hub_mode ? "hub" : "legacy",
                  (unsigned long)c6_sdio_rx_frames(),
+                 n1.online ? "online" : (n1.ever_seen ? "stale" : "wait"),
                  c5_link_online() ? "online" : "wait",
                  (unsigned long)c5_link_rx_bytes(),
                  nrf_link_online() ? "online" : "wait",
                  (unsigned long)nrf_link_rx_bytes(),
-                 wardrive_has_fix() ? "fix" : (gps_online() ? "sky" : "none"),
-                 (unsigned)(wardrive_has_fix() ? gps_sats_tracked() : gps_sats_in_view()),
-                 (unsigned long)gps_rx_bytes(),
+                 gd.has_fix ? "fix" : (gd.online ? "sky" : "none"),
+                 (unsigned)(gd.has_fix ? gd.sats_tracked : gd.sats_in_view),
+                 (unsigned)gd.max_snr,
+                 gd.antenna[0] ? gd.antenna : "--",
+                 (unsigned long)gd.rx_bytes,
                  (unsigned long)sdcard_free_mb(),
                  s.running ? s.file : "(stopped)");
     }

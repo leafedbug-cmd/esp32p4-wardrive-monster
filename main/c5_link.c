@@ -106,46 +106,7 @@ static void handle_line(char *line)
         return;
     }
 
-    if (strncmp(line, "Z,", 2) == 0) {
-        /* Z,<12HEX-ID>,<ch>,<rssi>,<PAN4HEX>,<label> */
-        char *f[6];
-        int n = split_csv(line, f, 6);
-        if (n >= 5) {
-            uint8_t id[6];
-            if (parse_mac12(f[1], id)) {
-                uint8_t ch   = (uint8_t)atoi(f[2]);
-                int8_t  rssi = (int8_t)atoi(f[3]);
-                const char *pan = f[4];
-                const char *lbl = (n >= 6 && f[5][0]) ? f[5] : "";
-                char merged[33];
-                if (lbl[0]) {
-                    snprintf(merged, sizeof(merged), "PAN:%s %s", pan, lbl);
-                } else {
-                    snprintf(merged, sizeof(merged), "PAN:%s", pan);
-                }
-                wardrive_log_zigbee(id, merged, ch, rssi);
-                note_seen();
-            }
-        }
-        return;
-    }
-
-    if (strncmp(line, "B,", 2) == 0) {
-        /* B,<12HEX-MAC>,<rssi>,<matter01>,<name> */
-        char *f[5];
-        int n = split_csv(line, f, 5);
-        if (n >= 4) {
-            uint8_t mac[6];
-            if (parse_mac12(f[1], mac)) {
-                int8_t rssi = (int8_t)atoi(f[2]);
-                bool matter = (atoi(f[3]) != 0);
-                const char *name = (n >= 5) ? f[4] : "";
-                wardrive_log_ble(mac, name, rssi, matter);
-                note_seen();
-            }
-        }
-        return;
-    }
+    /* Matter/BLE (B,) and Thread/802.15.4 (Z,) intentionally removed from C5. */
 }
 
 static void c5_link_task(void *arg)

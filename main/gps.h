@@ -1,8 +1,30 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
+
+#define GPS_RAW_LINE_MAX 112
+
+typedef struct {
+    bool     online;
+    bool     has_fix;
+    int      rx_pin;
+    int      baud;
+    uint32_t rx_bytes;
+    uint32_t gga_cnt;
+    uint32_t rmc_cnt;
+    uint32_t gsv_cnt;
+    uint32_t txt_cnt;
+    uint32_t bad_cksum;
+    uint8_t  fix_qual;
+    uint8_t  sats_tracked;
+    uint8_t  sats_in_view;
+    uint8_t  sats_with_snr;
+    uint8_t  max_snr;
+    char     antenna[24];
+} gps_diag_t;
 
 /* Opens the GPS UART and starts a task that parses NMEA sentences and pushes
  * each valid fix into wardrive_set_position(). Works with standard NMEA
@@ -19,3 +41,16 @@ uint32_t gps_rx_bytes(void);
 /* Satellites used in fix (from GGA) and total satellites in view (from GSV). */
 uint8_t gps_sats_tracked(void);
 uint8_t gps_sats_in_view(void);
+
+/* Satellites with nonzero SNR and peak SNR (dB-Hz) from recent GSV sentences. */
+uint8_t gps_sats_with_snr(void);
+uint8_t gps_max_snr(void);
+
+/* Copies the last reported antenna status string (empty if none reported). */
+void gps_antenna_status(char *out, size_t sz);
+
+/* Snapshots all live GPS diagnostics. */
+void gps_get_diag(gps_diag_t *out);
+
+/* Copies up to max_lines most recent raw NMEA lines (oldest first). */
+size_t gps_copy_raw_lines(char out[][GPS_RAW_LINE_MAX], size_t max_lines);

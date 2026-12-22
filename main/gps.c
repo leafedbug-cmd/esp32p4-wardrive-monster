@@ -15,15 +15,54 @@
 
 static const char *TAG = "gps";
 
+#define GPS_RAW_RING_LEN 16
+#define GPS_GSV_SLOTS    5 /* 0=GP, 1=BD/GB, 2=GL, 3=GA, 4=GN */
+#define GPS_GSV_EXPIRE_US 6000000LL
+
+typedef struct {
+    uint8_t view;
+    uint8_t sig_cur;
+    uint8_t sig_acc;
+    uint8_t max_snr_cur;
+    uint8_t max_snr_acc;
+    int64_t last_us;
+} gsv_slot_t;
+
+static portMUX_TYPE      s_mux = portMUX_INITIALIZER_UNLOCKED;
+
 static volatile int64_t  s_last_nmea_us;
+static volatile int64_t  s_last_gga_fix_us;
+static volatile int64_t  s_last_rmc_fix_us;
 static volatile uint32_t s_rx_bytes;
+static volatile uint32_t s_gga_cnt;
+static volatile uint32_t s_rmc_cnt;
+static volatile uint32_t s_gsv_cnt;
+static volatile uint32_t s_txt_cnt;
+static volatile uint32_t s_bad_cksum;
+static volatile uint8_t  s_gga_fix_qual;
 static volatile uint8_t  s_sats_tracked;
-static volatile uint8_t  s_gsv_gp;
-static volatile uint8_t  s_gsv_bd;
-static volatile uint8_t  s_gsv_gl;
-static volatile uint8_t  s_gsv_ga;
+static volatile int      s_active_pin = GPS_PIN_RX;
+static volatile int      s_active_baud = GPS_BAUD;
+
+static gsv_slot_t        s_gsv[GPS_GSV_SLOTS];
+static char              s_ant_status[24];
+static char              s_raw_ring[GPS_RAW_RING_LEN][GPS_RAW_LINE_MAX];
+static size_t            s_raw_head;
+static size_t            s_raw_count;
+
+static char              s_seen_txt[8][48];
+static uint8_t           s_seen_txt_cnt;
 static bool              s_logged_online;
 static bool              s_logged_fix;
+
+static void record_raw_line(const char *prefix, const char *body)
+{
+    portENTER_CRITICAL(&s_mux);
+    snprintf(s_raw_ring[s_raw_head], GPS_RAW_LINE_MAX, "%s%s", prefix, body);
+    s_raw_head = (s_raw_head + 1U) % GPS_RAW_RING_LEN;
+    if (s_raw_count < GPS_RAW_RING_LEN) s_raw_count++;
+    portEXIT_CRITICAL(&s_mux);
+}
 
 static int hex_nib(char c)
 {
@@ -72,13 +111,42 @@ static int split(char *s, char **f, int max)
     return n;
 }
 
-/* GGA: fix quality, sats, HDOP, altitude. GSV: sats in view. RMC: valid fix. */
+static int gsv_slot_for_type(const char *type)
+{
+    if (strncmp(type, "GP", 2) == 0) return 0;
+    if (strncmp(type, "BD", 2) == 0 || strncmp(type, "GB", 2) == 0) return 1;
+    if (strncmp(type, "GL", 2) == 0) return 2;
+    if (strncmp(type, "GA", 2) == 0) return 3;
+    if (strncmp(type, "GN", 2) == 0) return 4;
+    return -1;
+}
+
+static void note_fix_acquired(double lat, double lon, double hdop, const char *src)
+{
+    if (!s_logged_fix) {
+        s_logged_fix = true;
+        ESP_LOGI(TAG, "GPS fix acquired (%s): %.6f, %.6f (sats=%u hdop=%.1f)",
+                 src, lat, lon, (unsigned)s_sats_tracked, hdop);
+    }
+}
+
+/* GGA: fix quality, sats, HDOP, altitude (and fix fallback).
+ * GSV: sats in view + SNR per constellation.
+ * TXT: module boot/firmware/antenna status.
+ * RMC: valid fix + lat/lon. */
 static void handle_sentence(char *s)
 {
     static double last_alt = 0.0, last_hdop = 0.0;
+    int64_t now = esp_timer_get_time();
 
-    if (!nmea_checksum_ok(s)) return;
-    s_last_nmea_us = esp_timer_get_time();
+    if (!nmea_checksum_ok(s)) {
+        s_bad_cksum++;
+        record_raw_line("[BAD]$", s);
+        return;
+    }
+
+    record_raw_line("$", s);
+    s_last_nmea_us = now;
 
     char *f[24];
     int n = split(s, f, 24);
@@ -91,38 +159,100 @@ static void handle_sentence(char *s)
     }
 
     if (strstr(type, "GGA") && n >= 10) {
+        s_gga_cnt++;
+        int qual = (f[6] && *f[6]) ? atoi(f[6]) : 0;
+        s_gga_fix_qual = (uint8_t)(qual < 0 ? 0 : (qual > 9 ? 9 : qual));
         if (f[7] && *f[7]) {
             int st = atoi(f[7]);
             s_sats_tracked = (uint8_t)(st < 0 ? 0 : (st > 99 ? 99 : st));
         }
         last_hdop = (f[8] && *f[8]) ? atof(f[8]) : last_hdop;
         last_alt  = (f[9] && *f[9]) ? atof(f[9]) : last_alt;
-    } else if (strstr(type, "GSV") && n >= 4 && f[3] && *f[3]) {
-        int sv = atoi(f[3]);
-        uint8_t clamped = (uint8_t)(sv < 0 ? 0 : (sv > 64 ? 64 : sv));
-        if (strncmp(type, "GP", 2) == 0)                        s_gsv_gp = clamped;
-        else if (strncmp(type, "BD", 2) == 0 ||
-                 strncmp(type, "GB", 2) == 0)                   s_gsv_bd = clamped;
-        else if (strncmp(type, "GL", 2) == 0)                   s_gsv_gl = clamped;
-        else if (strncmp(type, "GA", 2) == 0)                   s_gsv_ga = clamped;
-    } else if (strstr(type, "TXT") && n >= 5 && f[4] && strstr(f[4], "ANTENNA")) {
-        static char s_last_ant[24];
-        if (strncmp(s_last_ant, f[4], sizeof(s_last_ant) - 1) != 0) {
-            snprintf(s_last_ant, sizeof(s_last_ant), "%s", f[4]);
-            ESP_LOGI(TAG, "GPS module status: %s", s_last_ant);
+
+        if (qual >= 1 && f[2] && f[2][0] && f[3] && f[3][0] &&
+            f[4] && f[4][0] && f[5] && f[5][0]) {
+            double lat = nmea_coord(f[2], f[3][0]);
+            double lon = nmea_coord(f[4], f[5][0]);
+            s_last_gga_fix_us = now;
+            wardrive_set_position(lat, lon, last_alt, last_hdop, true);
+            note_fix_acquired(lat, lon, last_hdop, "GGA");
+        } else if (qual == 0 && (now - s_last_rmc_fix_us) > 3000000LL) {
+            s_logged_fix = false;
+            wardrive_set_position(0, 0, 0, 0, false);
+        }
+    } else if (strstr(type, "GSV") && n >= 4) {
+        s_gsv_cnt++;
+        int slot_idx = gsv_slot_for_type(type);
+        if (slot_idx >= 0) {
+            int total_msgs = (f[1] && *f[1]) ? atoi(f[1]) : 1;
+            int msg_num    = (f[2] && *f[2]) ? atoi(f[2]) : 1;
+            int sv         = (f[3] && *f[3]) ? atoi(f[3]) : 0;
+            uint8_t view   = (uint8_t)(sv < 0 ? 0 : (sv > 64 ? 64 : sv));
+
+            portENTER_CRITICAL(&s_mux);
+            gsv_slot_t *sl = &s_gsv[slot_idx];
+            sl->view = view;
+            sl->last_us = now;
+            if (msg_num <= 1) {
+                sl->sig_acc = 0;
+                sl->max_snr_acc = 0;
+            }
+            for (int idx = 7; idx < n; idx += 4) {
+                if (f[idx] && *f[idx]) {
+                    int snr = atoi(f[idx]);
+                    if (snr > 0 && snr <= 99) {
+                        if (sl->sig_acc < 99) sl->sig_acc++;
+                        if ((uint8_t)snr > sl->max_snr_acc) sl->max_snr_acc = (uint8_t)snr;
+                    }
+                }
+            }
+            if (sl->max_snr_acc > sl->max_snr_cur) {
+                sl->max_snr_cur = sl->max_snr_acc;
+            }
+            if (msg_num >= total_msgs || total_msgs <= 1) {
+                sl->sig_cur = sl->sig_acc;
+                sl->max_snr_cur = sl->max_snr_acc;
+            }
+            portEXIT_CRITICAL(&s_mux);
+        }
+    } else if (strstr(type, "TXT") && n >= 5 && f[4] && f[4][0]) {
+        s_txt_cnt++;
+        bool already = false;
+        for (uint8_t i = 0; i < s_seen_txt_cnt; i++) {
+            if (strncmp(s_seen_txt[i], f[4], sizeof(s_seen_txt[0]) - 1) == 0) {
+                already = true;
+                break;
+            }
+        }
+        if (!already && s_seen_txt_cnt < 8) {
+            snprintf(s_seen_txt[s_seen_txt_cnt], sizeof(s_seen_txt[0]), "%s", f[4]);
+            s_seen_txt_cnt++;
+            ESP_LOGI(TAG, "GPS TXT: %s", f[4]);
+        }
+        if (strstr(f[4], "ANT") != NULL) {
+            bool changed = false;
+            portENTER_CRITICAL(&s_mux);
+            if (strncmp(s_ant_status, f[4], sizeof(s_ant_status) - 1) != 0) {
+                snprintf(s_ant_status, sizeof(s_ant_status), "%s", f[4]);
+                changed = true;
+            }
+            portEXIT_CRITICAL(&s_mux);
+            if (changed) {
+                ESP_LOGI(TAG, "GPS module status: %s", f[4]);
+            }
         }
     } else if (strstr(type, "RMC") && n >= 7) {
-        bool valid = (f[2][0] == 'A');
+        s_rmc_cnt++;
+        bool valid = (f[2] && f[2][0] == 'A' &&
+                      f[3] && f[3][0] && f[4] && f[4][0] &&
+                      f[5] && f[5][0] && f[6] && f[6][0]);
         if (valid) {
             double lat = nmea_coord(f[3], f[4][0]);
             double lon = nmea_coord(f[5], f[6][0]);
+            s_last_rmc_fix_us = now;
             wardrive_set_position(lat, lon, last_alt, last_hdop, true);
-            if (!s_logged_fix) {
-                s_logged_fix = true;
-                ESP_LOGI(TAG, "GPS fix acquired: %.6f, %.6f (sats=%u hdop=%.1f)",
-                         lat, lon, (unsigned)s_sats_tracked, last_hdop);
-            }
-        } else {
+            note_fix_acquired(lat, lon, last_hdop, "RMC");
+        } else if ((now - s_last_gga_fix_us) > 3000000LL) {
             s_logged_fix = false;
             wardrive_set_position(0, 0, 0, 0, false);
         }
@@ -163,6 +293,8 @@ static void gps_task(void *arg)
                 baud_idx = 0;
                 pin_idx = (pin_idx + 1U) % (sizeof(cand_pins) / sizeof(cand_pins[0]));
             }
+            s_active_baud = cand_bauds[baud_idx];
+            s_active_pin  = (int)cand_pins[pin_idx];
             uart_set_baudrate(GPS_UART_NUM, cand_bauds[baud_idx]);
             uart_set_pin(GPS_UART_NUM, UART_PIN_NO_CHANGE, cand_pins[pin_idx],
                          UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
@@ -196,6 +328,8 @@ esp_err_t gps_start(void)
     ESP_ERROR_CHECK(uart_set_pin(GPS_UART_NUM, UART_PIN_NO_CHANGE, GPS_PIN_RX,
                                  UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
 
+    s_active_pin  = GPS_PIN_RX;
+    s_active_baud = GPS_BAUD;
     xTaskCreatePinnedToCore(gps_task, "gps", 4096, NULL, 3, NULL, 1);
     ESP_LOGI(TAG, "GPS UART%d up @ %d baud (RX=GPIO%d TX=GPIO%d)",
              GPS_UART_NUM, GPS_BAUD, GPS_PIN_RX, GPS_PIN_TX);
@@ -219,10 +353,91 @@ uint8_t gps_sats_tracked(void)
     return s_sats_tracked;
 }
 
+static void gsv_totals(uint8_t *out_view, uint8_t *out_sig, uint8_t *out_max_snr)
+{
+    int64_t now = esp_timer_get_time();
+    uint16_t tot_view = 0;
+    uint16_t tot_sig = 0;
+    uint8_t peak = 0;
+
+    portENTER_CRITICAL(&s_mux);
+    for (int i = 0; i < GPS_GSV_SLOTS; i++) {
+        if (s_gsv[i].last_us > 0 && (now - s_gsv[i].last_us) <= GPS_GSV_EXPIRE_US) {
+            tot_view += s_gsv[i].view;
+            tot_sig  += s_gsv[i].sig_cur;
+            if (s_gsv[i].max_snr_cur > peak) peak = s_gsv[i].max_snr_cur;
+        }
+    }
+    portEXIT_CRITICAL(&s_mux);
+
+    uint8_t trk = s_sats_tracked;
+    if (trk > tot_view) tot_view = trk;
+    if (out_view)    *out_view    = (uint8_t)(tot_view > 99 ? 99 : tot_view);
+    if (out_sig)     *out_sig     = (uint8_t)(tot_sig > 99 ? 99 : tot_sig);
+    if (out_max_snr) *out_max_snr = peak;
+}
+
 uint8_t gps_sats_in_view(void)
 {
-    uint16_t tot = (uint16_t)s_gsv_gp + (uint16_t)s_gsv_bd +
-                   (uint16_t)s_gsv_gl + (uint16_t)s_gsv_ga;
-    if (s_sats_tracked > tot) tot = s_sats_tracked;
-    return (uint8_t)(tot > 99 ? 99 : tot);
+    uint8_t v = 0;
+    gsv_totals(&v, NULL, NULL);
+    return v;
+}
+
+uint8_t gps_sats_with_snr(void)
+{
+    uint8_t s = 0;
+    gsv_totals(NULL, &s, NULL);
+    return s;
+}
+
+uint8_t gps_max_snr(void)
+{
+    uint8_t m = 0;
+    gsv_totals(NULL, NULL, &m);
+    return m;
+}
+
+void gps_antenna_status(char *out, size_t sz)
+{
+    if (!out || sz == 0) return;
+    portENTER_CRITICAL(&s_mux);
+    snprintf(out, sz, "%s", s_ant_status);
+    portEXIT_CRITICAL(&s_mux);
+}
+
+void gps_get_diag(gps_diag_t *out)
+{
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    out->online       = gps_online();
+    out->has_fix      = wardrive_has_fix();
+    out->rx_pin       = s_active_pin;
+    out->baud         = s_active_baud;
+    out->rx_bytes     = s_rx_bytes;
+    out->gga_cnt      = s_gga_cnt;
+    out->rmc_cnt      = s_rmc_cnt;
+    out->gsv_cnt      = s_gsv_cnt;
+    out->txt_cnt      = s_txt_cnt;
+    out->bad_cksum    = s_bad_cksum;
+    out->fix_qual     = s_gga_fix_qual;
+    out->sats_tracked = s_sats_tracked;
+    gsv_totals(&out->sats_in_view, &out->sats_with_snr, &out->max_snr);
+    gps_antenna_status(out->antenna, sizeof(out->antenna));
+}
+
+size_t gps_copy_raw_lines(char out[][GPS_RAW_LINE_MAX], size_t max_lines)
+{
+    if (!out || max_lines == 0) return 0;
+    size_t n = 0;
+    portENTER_CRITICAL(&s_mux);
+    n = s_raw_count < max_lines ? s_raw_count : max_lines;
+    size_t start = (s_raw_head + GPS_RAW_RING_LEN - n) % GPS_RAW_RING_LEN;
+    for (size_t i = 0; i < n; i++) {
+        size_t idx = (start + i) % GPS_RAW_RING_LEN;
+        memcpy(out[i], s_raw_ring[idx], GPS_RAW_LINE_MAX);
+        out[i][GPS_RAW_LINE_MAX - 1] = '\0';
+    }
+    portEXIT_CRITICAL(&s_mux);
+    return n;
 }

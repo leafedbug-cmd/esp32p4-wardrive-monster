@@ -6,15 +6,23 @@ idf_component_register(
         "gps.c"
         "c5_link.c"
         "nrf_link.c"
+        "node_fleet.c"
         "sdcard.c"
         "oui.c"
         "alpr_db.c"
         "rf_intel.c"
+        "eth_tools.c"
+        "usb_tools.c"
         "display.c"
-    INCLUDE_DIRS "."
+    INCLUDE_DIRS "." "../shared"
     REQUIRES
         esp_timer
         esp_event
+        esp_eth
+        esp_netif
+        esp_http_server
+        lwip
+        usb
         fatfs
         sdmmc
         esp_driver_sdmmc

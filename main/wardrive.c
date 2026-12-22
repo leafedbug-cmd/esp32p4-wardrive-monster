@@ -2,7 +2,9 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "board_config.h"
 #include "esp_heap_caps.h"
@@ -11,17 +13,21 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "rf_intel.h"
+#include "sdcard.h"
 
 static const char *TAG = "wardrive";
 
-#define SEEN_MAX   8192          /* 56 KiB of dedupe keys, parked in PSRAM     */
-#define ROW_MAX    320           /* 32-octet SSID escaped + every other field  */
+#define SEEN_HASH_SLOTS 65536U   /* power of 2; 512 KiB of slots in PSRAM      */
+#define SEEN_MAX        32768U   /* 50% load factor before rolling auto-reset  */
+#define ROW_MAX         320      /* 32-octet SSID escaped + every other field  */
+#define ALERTS_PATH     SD_MOUNT_POINT "/alerts.csv"
 
 /* A dedupe key: the 6-byte address plus a type tag so a Wi-Fi BSSID, BLE
  * address, or 802.15.4 node ID that happen to collide are counted separately. */
 typedef struct __attribute__((packed)) {
     uint8_t addr[6];
     uint8_t type;                /* 0 = Wi-Fi, 1 = BLE, 2 = Zigbee/802.15.4 */
+    uint8_t used;
 } seen_key_t;
 
 static SemaphoreHandle_t s_lock;
@@ -29,6 +35,7 @@ static FILE             *s_file;
 static seen_key_t       *s_seen;
 static size_t            s_seen_count;
 static int64_t           s_start_us;
+static int64_t           s_last_sync_us;
 static wardrive_stats_t  s_stats;
 
 /* Current GPS fix. Guarded by s_lock, so write_row() (under the lock) reads it
@@ -150,19 +157,43 @@ static void rssi_bin(int8_t rssi)
 static bool lock(void)   { return s_lock && xSemaphoreTake(s_lock, portMAX_DELAY) == pdTRUE; }
 static void unlock(void) { if (s_lock) xSemaphoreGive(s_lock); }
 
-/* Linear-probe membership test + insert. Returns true if the key was new. */
+static uint32_t seen_hash_key(const uint8_t addr[6], uint8_t type)
+{
+    uint32_t h = 2166136261U ^ type;
+    for (int i = 0; i < 6; i++) {
+        h ^= addr[i];
+        h *= 16777619U;
+    }
+    return h & (SEEN_HASH_SLOTS - 1U);
+}
+
+/* O(1) open-addressing hash table lookup + insert. Returns true if new.
+ * Rolls over cleanly when SEEN_MAX is hit so long drives never stop logging. */
 static bool mark_seen(const uint8_t addr[6], uint8_t type)
 {
-    if (s_seen_count >= SEEN_MAX) return false;   /* table full: treat as repeat */
-    for (size_t i = 0; i < s_seen_count; i++) {
-        if (s_seen[i].type == type && memcmp(s_seen[i].addr, addr, 6) == 0) {
+    if (!s_seen) return false;
+    if (s_seen_count >= SEEN_MAX) {
+        memset(s_seen, 0, sizeof(seen_key_t) * SEEN_HASH_SLOTS);
+        s_seen_count = 0;
+        ESP_LOGI(TAG, "seen table reset at %u entries", (unsigned)SEEN_MAX);
+    }
+
+    uint32_t slot = seen_hash_key(addr, type);
+    for (uint32_t probe = 0; probe < SEEN_HASH_SLOTS; probe++) {
+        uint32_t idx = (slot + probe) & (SEEN_HASH_SLOTS - 1U);
+        seen_key_t *e = &s_seen[idx];
+        if (!e->used) {
+            memcpy(e->addr, addr, 6);
+            e->type = type;
+            e->used = 1;
+            s_seen_count++;
+            return true;
+        }
+        if (e->type == type && memcmp(e->addr, addr, 6) == 0) {
             return false;
         }
     }
-    memcpy(s_seen[s_seen_count].addr, addr, 6);
-    s_seen[s_seen_count].type = type;
-    s_seen_count++;
-    return true;
+    return false;
 }
 
 /* WiGLE keys off the first bracketed capability token; we only have the
@@ -222,20 +253,31 @@ esp_err_t wardrive_start(void)
         if (!s_lock) return ESP_ERR_NO_MEM;
     }
     if (!s_seen) {
-        s_seen = heap_caps_malloc(sizeof(seen_key_t) * SEEN_MAX, MALLOC_CAP_SPIRAM);
-        if (!s_seen) s_seen = heap_caps_malloc(sizeof(seen_key_t) * SEEN_MAX, MALLOC_CAP_8BIT);
+        s_seen = heap_caps_calloc(SEEN_HASH_SLOTS, sizeof(seen_key_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!s_seen) s_seen = calloc(SEEN_HASH_SLOTS, sizeof(seen_key_t));
         if (!s_seen) return ESP_ERR_NO_MEM;
     }
     if (!lock()) return ESP_FAIL;
     if (s_stats.running) { unlock(); return ESP_OK; }
 
     char path[96], fname[sizeof(s_stats.file)];
-    /* No RTC, so number files by boot session rather than wall-clock date.
-     * Kept in a local: the stats reset below zeroes the whole struct, so the
-     * name is restored after it. */
-    snprintf(fname, sizeof(fname), "wardrive-%08lx.csv",
-             (unsigned long)(esp_timer_get_time() / 1000000));
-    snprintf(path, sizeof(path), "%s/%s", SD_MOUNT_POINT, fname);
+    /* Pick the first unused sequential filename so reboots never overwrite
+     * previous drive logs on the SD card. */
+    bool picked = false;
+    for (uint32_t seq = 1; seq <= 9999; seq++) {
+        snprintf(fname, sizeof(fname), "wardrive-%04lu.csv", (unsigned long)seq);
+        snprintf(path, sizeof(path), "%s/%s", SD_MOUNT_POINT, fname);
+        struct stat st;
+        if (stat(path, &st) != 0) {
+            picked = true;
+            break;
+        }
+    }
+    if (!picked) {
+        snprintf(fname, sizeof(fname), "wardrive-%08lx.csv",
+                 (unsigned long)(esp_timer_get_time() / 1000000));
+        snprintf(path, sizeof(path), "%s/%s", SD_MOUNT_POINT, fname);
+    }
 
     s_file = fopen(path, "w");
     if (!s_file) {
@@ -252,7 +294,9 @@ esp_err_t wardrive_start(void)
         "MAC,SSID,AuthMode,FirstSeen,Channel,RSSI,CurrentLatitude,CurrentLongitude,"
         "AltitudeMeters,AccuracyMeters,Type\n");
     fflush(s_file);
+    fsync(fileno(s_file));
 
+    memset(s_seen, 0, sizeof(seen_key_t) * SEEN_HASH_SLOTS);
     s_seen_count = 0;
     s_feed_count = 0;
     memset(s_tab_counts, 0, sizeof(s_tab_counts));
@@ -263,6 +307,7 @@ esp_err_t wardrive_start(void)
     s_hit        = false;
     memset(s_rssi_bins, 0, sizeof(s_rssi_bins));
     s_start_us   = esp_timer_get_time();
+    s_last_sync_us = s_start_us;
     memset(&s_stats.wifi_unique, 0, sizeof(wardrive_stats_t) - offsetof(wardrive_stats_t, wifi_unique));
     snprintf(s_stats.file, sizeof(s_stats.file), "%s", fname);
     s_stats.running  = true;
@@ -275,7 +320,7 @@ esp_err_t wardrive_start(void)
 esp_err_t wardrive_stop(void)
 {
     if (!lock()) return ESP_FAIL;
-    if (s_file) { fflush(s_file); fclose(s_file); s_file = NULL; }
+    if (s_file) { fflush(s_file); fsync(fileno(s_file)); fclose(s_file); s_file = NULL; }
     s_stats.running = false;
     unlock();
     return ESP_OK;
@@ -407,6 +452,40 @@ bool wardrive_get_position(double *lat, double *lon)
     return r;
 }
 
+void wardrive_log_alert(const char *category, const char *detail, int metric)
+{
+    if (!sdcard_mounted()) return;
+    if (!s_lock) {
+        s_lock = xSemaphoreCreateMutex();
+        if (!s_lock) return;
+    }
+    if (!lock()) return;
+
+    struct stat st;
+    bool need_hdr = (stat(ALERTS_PATH, &st) != 0 || st.st_size == 0);
+    FILE *f = fopen(ALERTS_PATH, "a");
+    if (f) {
+        if (need_hdr) {
+            fprintf(f, "UptimeSec,Lat,Lon,HasFix,Category,Metric,Detail\n");
+        }
+        char esc[ROW_MAX];
+        csv_escape(detail ? detail : "", esc, sizeof(esc));
+        uint32_t up_s = (uint32_t)(esp_timer_get_time() / 1000000LL);
+        fprintf(f, "%lu,%.6f,%.6f,%d,%s,%d,%s\n",
+                (unsigned long)up_s,
+                s_have_fix ? s_lat : 0.0,
+                s_have_fix ? s_lon : 0.0,
+                s_have_fix ? 1 : 0,
+                category ? category : "ALERT",
+                metric,
+                esc);
+        fflush(f);
+        fsync(fileno(f));
+        fclose(f);
+    }
+    unlock();
+}
+
 static esp_err_t write_row(const uint8_t addr[6], const char *name, const char *auth,
                            uint8_t authmode, int channel, int rssi, const char *type,
                            uint8_t kind, bool is_matter)
@@ -465,9 +544,13 @@ static esp_err_t write_row(const uint8_t addr[6], const char *name, const char *
     s_seq++;
     s_hit = true;
 
-    /* Flush every so often so a yank of the card loses little. */
-    if ((s_stats.wifi_unique + s_stats.ble_unique + s_stats.zigbee_unique) % 16 == 0) {
+    /* Flush + fsync regularly so FAT32 updates file size even on sudden power loss. */
+    int64_t now_us = esp_timer_get_time();
+    if (((s_stats.wifi_unique + s_stats.ble_unique + s_stats.zigbee_unique) % 16 == 0) ||
+        (now_us - s_last_sync_us) >= 15000000LL) {
         fflush(s_file);
+        fsync(fileno(s_file));
+        s_last_sync_us = now_us;
     }
     unlock();
     return ESP_OK;
@@ -476,14 +559,27 @@ static esp_err_t write_row(const uint8_t addr[6], const char *name, const char *
 esp_err_t wardrive_log_wifi(const uint8_t bssid[6], const char *ssid,
                             uint8_t authmode, uint8_t channel, int8_t rssi)
 {
-    rf_intel_ingest(RF_KIND_WIFI, bssid, ssid, authmode, channel, rssi, false);
+    return wardrive_log_wifi_src(0, bssid, ssid, authmode, channel, rssi);
+}
+
+esp_err_t wardrive_log_wifi_src(uint8_t source_id, const uint8_t bssid[6],
+                                const char *ssid, uint8_t authmode,
+                                uint8_t channel, int8_t rssi)
+{
+    rf_intel_ingest_src(source_id, RF_KIND_WIFI, bssid, ssid, authmode, channel, rssi, false);
     return write_row(bssid, ssid, auth_field(authmode), authmode, channel, rssi, "WIFI", 0, false);
 }
 
 esp_err_t wardrive_log_ble(const uint8_t addr[6], const char *name, int8_t rssi,
                            bool is_matter)
 {
-    rf_intel_ingest(RF_KIND_BLE, addr, name, 0, 0, rssi, is_matter);
+    return wardrive_log_ble_src(0, addr, name, rssi, is_matter);
+}
+
+esp_err_t wardrive_log_ble_src(uint8_t source_id, const uint8_t addr[6],
+                               const char *name, int8_t rssi, bool is_matter)
+{
+    rf_intel_ingest_src(source_id, RF_KIND_BLE, addr, name, 0, 0, rssi, is_matter);
     return write_row(addr, name, "[BLE]", 0, 0, rssi, "BLE", 1, is_matter);
 }
 

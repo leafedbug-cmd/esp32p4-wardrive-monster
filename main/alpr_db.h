@@ -13,6 +13,7 @@
 
 typedef struct {
     bool     valid;
+    uint32_t poi_idx;       /* index in s_pois for per-POI alert de-dup */
     uint32_t dist_m;
     uint16_t dir_deg;       /* 0..359 camera facing heading, 0xFFFF if unknown */
     uint8_t  brand;

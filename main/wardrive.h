@@ -44,11 +44,16 @@ wardrive_stats_t wardrive_get_stats(void);
 /* One Wi-Fi AP sighting. bssid is MSB-first (printed MAC order). */
 esp_err_t wardrive_log_wifi(const uint8_t bssid[6], const char *ssid,
                             uint8_t authmode, uint8_t channel, int8_t rssi);
+esp_err_t wardrive_log_wifi_src(uint8_t source_id, const uint8_t bssid[6],
+                                const char *ssid, uint8_t authmode,
+                                uint8_t channel, int8_t rssi);
 
 /* One BLE advertiser sighting. addr is MSB-first. name may be NULL/empty.
  * is_matter flags advertisers carrying the Matter commissioning service. */
 esp_err_t wardrive_log_ble(const uint8_t addr[6], const char *name, int8_t rssi,
                            bool is_matter);
+esp_err_t wardrive_log_ble_src(uint8_t source_id, const uint8_t addr[6],
+                               const char *name, int8_t rssi, bool is_matter);
 
 /* One IEEE 802.15.4 / Zigbee sighting from the C5 co-processor. */
 esp_err_t wardrive_log_zigbee(const uint8_t id[6], const char *label,
@@ -132,3 +137,6 @@ bool wardrive_has_fix(void);
 
 /* Copies the current valid GPS position, returning false if no fix is active. */
 bool wardrive_get_position(double *lat, double *lon);
+
+/* Appends a persistent surveillance/ALPR alert row to /sdcard/alerts.csv. */
+void wardrive_log_alert(const char *category, const char *detail, int metric);
