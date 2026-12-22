@@ -35,6 +35,8 @@ static rf_bands_t        s_bands;
 static uint32_t          s_pkt_accum;
 static uint32_t          s_pps;
 static uint32_t          s_surv_alert_seq;
+static uint32_t          s_last_axon_seen_s;
+static uint32_t          s_last_fleet_seen_s;
 static int               s_latest_surv_idx = -1;
 static bool              s_inited;
 
@@ -383,12 +385,29 @@ void rf_intel_ingest_src(uint8_t source_id, uint8_t raw_kind, const uint8_t addr
         }
         refresh_node_flags_locked(n);
         n->surv_kind = (uint8_t)oui_classify_surveillance(n->addr, n->name, raw_kind == RF_KIND_BLE);
+        bool axon_recent  = (s_last_axon_seen_s > 0 && ts >= s_last_axon_seen_s && (ts - s_last_axon_seen_s) <= 15U);
+        if (n->surv_kind == SURV_NONE && raw_kind == RF_KIND_WIFI &&
+            axon_recent && oui_is_commercial_router(n->addr, n->name)) {
+            n->surv_kind = SURV_FLEET;
+        }
+        if (n->surv_kind == SURV_AXON) {
+            s_last_axon_seen_s = ts;
+            axon_recent = true;
+        } else if (n->surv_kind == SURV_FLEET) {
+            s_last_fleet_seen_s = ts;
+        }
+        bool fleet_recent = (s_last_fleet_seen_s > 0 && ts >= s_last_fleet_seen_s && (ts - s_last_fleet_seen_s) <= 15U);
         if (n->surv_kind != SURV_NONE) {
             s_latest_surv_idx = ni;
             if (is_new || (ts >= prev_last_s && (ts - prev_last_s) >= 25U)) {
                 s_surv_alert_seq++;
                 emit_alert = true;
-                alert_badge = oui_surv_badge((surv_kind_t)n->surv_kind);
+                if ((n->surv_kind == SURV_AXON || n->surv_kind == SURV_FLEET) &&
+                    axon_recent && fleet_recent) {
+                    alert_badge = "PATROL";
+                } else {
+                    alert_badge = oui_surv_badge((surv_kind_t)n->surv_kind);
+                }
                 alert_rssi = (int)n->cur_rssi;
                 if (n->name[0]) {
                     snprintf(alert_detail, sizeof(alert_detail), "%s", n->name);
@@ -510,7 +529,7 @@ static bool matches_filter(const rf_node_t *n, int filter_mode)
     case RF_FILTER_NOTABLE:
         return (n->flags & (RF_FLAG_EVIL_TWIN | RF_FLAG_OPEN_WIFI | RF_FLAG_WEAK_CRYPTO |
                             RF_FLAG_HIDDEN_STRONG | RF_FLAG_WATCHLIST | RF_FLAG_MATTER)) != 0;
-    case RF_FILTER_NODE1:  return (n->source_mask & (1U << 1)) != 0;
+    case RF_FILTER_NODE1:  return (n->source_mask & 0xFEU) != 0; /* any external node 1..7 */
     case RF_FILTER_ALL:
     default:
         return true;
@@ -776,8 +795,21 @@ esp_err_t rf_intel_export_json(char *saved_name, size_t sz)
         json_esc(n->name, esc, sizeof(esc));
         const char *kstr = (n->kind == RF_KIND_WIFI) ? "WIFI" :
                            (n->is_matter ? "MATTER" : (n->kind == RF_KIND_BLE ? "BLE" : "ZIGBEE"));
-        const char *src_s = ((n->source_mask & 0x03U) == 0x03U) ? "P4+N1" :
-                            ((n->source_mask & 0x02U) ? "N1" : "P4");
+        const char *src_s = "P4";
+        uint8_t m = n->source_mask & 0x0FU;
+        switch (m) {
+        case 0x01U: src_s = "P4";    break;
+        case 0x02U: src_s = "N1";    break;
+        case 0x04U: src_s = "N2";    break;
+        case 0x08U: src_s = "N3";    break;
+        case 0x03U: src_s = "P4+N1"; break;
+        case 0x05U: src_s = "P4+N2"; break;
+        case 0x09U: src_s = "P4+N3"; break;
+        case 0x06U: src_s = "N1+N2"; break;
+        case 0x0AU: src_s = "N1+N3"; break;
+        case 0x0CU: src_s = "N2+N3"; break;
+        default:    src_s = (m & 0xFEU) ? "MULTI" : "P4"; break;
+        }
         fprintf(f, "    {\"mac\":\"%02X:%02X:%02X:%02X:%02X:%02X\",\"type\":\"%s\",\"src\":\"%s\","
                    "\"ch\":%u,\"rssi\":%d,\"min\":%d,\"max\":%d,\"seen\":%lu,"
                    "\"flags\":%u,\"vendor\":\"%s\",\"name\":\"%s\"}%s\n",

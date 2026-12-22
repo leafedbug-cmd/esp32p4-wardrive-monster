@@ -22,6 +22,7 @@
 #define RF_FILTER_NOTABLE  4
 #define RF_FILTER_ALL      5
 #define RF_FILTER_NODE1    6
+#define RF_FILTER_NODES    6
 
 #define RF_FLAG_EVIL_TWIN     (1 << 0)
 #define RF_FLAG_OPEN_WIFI     (1 << 1)

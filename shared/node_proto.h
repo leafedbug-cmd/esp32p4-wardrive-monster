@@ -24,6 +24,7 @@ extern "C" {
 /* ---- Common constants --------------------------------------------------- */
 
 #define WN_ESPNOW_CHANNEL     1U
+#define WN_ESPNOW_CHANNEL_5G  149U
 #define WN_MAX_NODES          8U
 
 #define WN_OBS_WIFI           0U

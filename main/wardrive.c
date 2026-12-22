@@ -38,10 +38,13 @@ static int64_t           s_start_us;
 static int64_t           s_last_sync_us;
 static wardrive_stats_t  s_stats;
 
-/* Current GPS fix. Guarded by s_lock, so write_row() (under the lock) reads it
- * directly. Zeroed until the GPS task reports a fix. */
-static double s_lat, s_lon, s_alt, s_hdop;
-static bool   s_have_fix;
+/* Current GPS fix & UTC time anchor. Guarded by s_lock, so write_row() reads
+ * them directly. Zeroed until the GPS task reports a fix / valid RMC clock. */
+static double  s_lat, s_lon, s_alt, s_hdop;
+static bool    s_have_fix;
+static time_t  s_utc_epoch;
+static int64_t s_utc_anchor_us;
+static bool    s_have_utc;
 
 /* Live feed state, all under s_lock. */
 static wardrive_dev_t      s_feed[WARDRIVE_FEED_MAX];
@@ -234,11 +237,31 @@ static void mac_str(const uint8_t a[6], char *out)
              a[0], a[1], a[2], a[3], a[4], a[5]);
 }
 
-/* WiGLE "FirstSeen" wants a timestamp. With no RTC we emit a synthetic epoch
- * offset from boot so rows stay ordered and parseable; a GPS/RTC fix later can
- * replace this cleanly. */
+/* Pure-C Howard Hinnant civil-date -> days since 1970-01-01 (no TZ deps). */
+static int64_t days_from_civil(int y, int m, int d)
+{
+    y -= (m <= 2);
+    int era = (y >= 0 ? y : y - 399) / 400;
+    unsigned yoe = (unsigned)(y - era * 400);
+    unsigned doy = (153U * (unsigned)(m + (m > 2 ? -3 : 9)) + 2U) / 5U + (unsigned)d - 1U;
+    unsigned doe = yoe * 365U + yoe / 4U - yoe / 100U + doy;
+    return (int64_t)era * 146097LL + (int64_t)doe - 719468LL;
+}
+
+/* WiGLE "FirstSeen" wants a UTC timestamp. Use the GPS UTC clock anchor once
+ * RMC delivers a valid date+time; otherwise fall back to boot-relative epoch. */
 static void stamp(char *out, size_t sz)
 {
+    if (s_have_utc) {
+        time_t cur = s_utc_epoch + (time_t)((esp_timer_get_time() - s_utc_anchor_us) / 1000000LL);
+        struct tm tm;
+        if (gmtime_r(&cur, &tm)) {
+            snprintf(out, sz, "%04d-%02d-%02d %02d:%02d:%02d",
+                     tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+                     tm.tm_hour, tm.tm_min, tm.tm_sec);
+            return;
+        }
+    }
     uint32_t s = (uint32_t)((esp_timer_get_time() - s_start_us) / 1000000);
     snprintf(out, sz, "2000-01-01 %02lu:%02lu:%02lu",
              (unsigned long)((s / 3600) % 24),
@@ -428,6 +451,28 @@ void wardrive_set_position(double lat, double lon, double alt_m,
     if (!lock()) return;
     s_lat = lat; s_lon = lon; s_alt = alt_m; s_hdop = hdop_m;
     s_have_fix = valid;
+    unlock();
+}
+
+void wardrive_set_utc(int year, int month, int day, int hour, int min, int sec)
+{
+    if (year < 2020 || year > 2099 ||
+        month < 1 || month > 12 ||
+        day < 1 || day > 31 ||
+        hour < 0 || hour > 23 ||
+        min < 0 || min > 59 ||
+        sec < 0 || sec > 59) {
+        return;
+    }
+    int64_t days = days_from_civil(year, month, day);
+    time_t epoch = (time_t)(days * 86400LL +
+                            (int64_t)hour * 3600LL +
+                            (int64_t)min * 60LL +
+                            (int64_t)sec);
+    if (!lock()) return;
+    s_utc_epoch     = epoch;
+    s_utc_anchor_us = esp_timer_get_time();
+    s_have_utc      = true;
     unlock();
 }
 

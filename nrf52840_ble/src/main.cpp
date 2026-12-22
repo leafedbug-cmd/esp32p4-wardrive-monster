@@ -50,6 +50,7 @@ typedef struct {
     uint8_t  addr[6];
     int8_t   rssi;
     bool     matter;
+    bool     is_surv;
     bool     coded;
     bool     has_local_name;
     uint32_t last_emit_ms;
@@ -383,6 +384,7 @@ static const char *mfr_fingerprint(uint16_t cid)
     case 0x02E5: return "Espressif BLE";
     case 0x0157: return "Huawei BLE";
     case 0x0087: return "Garmin BLE";
+    case 0x0261: return "Axon Signal";
     case 0x034D: return "Axon Signal";
     case 0x09C8: return "Flock Penguin";
     default:     return NULL;
@@ -417,8 +419,42 @@ static bool is_ten_digits(const char *s)
     return true;
 }
 
+static bool is_surv_label(const char *s)
+{
+    if (!s) return false;
+    return strcmp(s, "Flock ALPR BLE") == 0 ||
+           strcmp(s, "Flock Raven") == 0 ||
+           strcmp(s, "Axon Signal") == 0 ||
+           strcmp(s, "Axon Bodycam") == 0 ||
+           strcmp(s, "Axon Fleet") == 0 ||
+           strcmp(s, "Flock Penguin") == 0;
+}
+
+static void set_fallback(const char **fb, const char *cand)
+{
+    if (!cand) return;
+    if (*fb == NULL || (is_surv_label(cand) && !is_surv_label(*fb))) {
+        *fb = cand;
+    }
+}
+
+static const char *payload_surv_hint(const uint8_t *buf, uint8_t len)
+{
+    if (!buf || len == 0) return NULL;
+    if (has_bytes_ci(buf, len, "AXON FLEET")) return "Axon Fleet";
+    if (has_bytes_ci(buf, len, "BWCDEVICE") ||
+        has_bytes_ci(buf, len, "AXON") ||
+        has_bytes_ci(buf, len, "TASER")) {
+        return "Axon Bodycam";
+    }
+    if (has_bytes_ci(buf, len, "RAVEN")) return "Flock Raven";
+    if (has_bytes_ci(buf, len, "FLOCK")) return "Flock ALPR BLE";
+    return NULL;
+}
+
 static void parse_adv_payload(const uint8_t *data, uint8_t len,
-                              bool *out_matter, bool *out_has_local_name,
+                              bool *out_matter, bool *out_is_surv,
+                              bool *out_has_local_name,
                               char *out_name, size_t out_sz)
 {
     /* Flock accessory GATT service e8ccbb38-9532-46a8-9fe5-1814df172e6f (LE) */
@@ -428,6 +464,7 @@ static void parse_adv_payload(const uint8_t *data, uint8_t len,
     };
 
     *out_matter = false;
+    *out_is_surv = false;
     *out_has_local_name = false;
     out_name[0] = '\0';
 
@@ -462,39 +499,35 @@ static void parse_adv_payload(const uint8_t *data, uint8_t len,
                     *out_matter = true;
                 }
                 uint16_t u16 = (uint16_t)val[j] | ((uint16_t)val[j + 1] << 8);
-                const char *fp = uuid16_fingerprint(u16);
-                if (fp && !fallback) fallback = fp;
+                set_fallback(&fallback, uuid16_fingerprint(u16));
             }
         } else if (type == 0x06 || type == 0x07) {
             for (uint8_t j = 0; j + 15 < vlen; j += 16) {
-                if (memcmp(&val[j], k_flock_uuid128, 16) == 0 && !fallback) {
-                    fallback = "Flock ALPR BLE";
+                if (memcmp(&val[j], k_flock_uuid128, 16) == 0) {
+                    set_fallback(&fallback, "Flock ALPR BLE");
                 }
             }
         } else if (type == 0x21 && vlen >= 16) {
-            if (memcmp(val, k_flock_uuid128, 16) == 0 && !fallback) {
-                fallback = "Flock ALPR BLE";
+            if (memcmp(val, k_flock_uuid128, 16) == 0) {
+                set_fallback(&fallback, "Flock ALPR BLE");
             }
         } else if (type == 0x16 && vlen >= 2) {
             if (val[0] == MATTER_UUID_LO && val[1] == MATTER_UUID_HI) {
                 *out_matter = true;
             }
             uint16_t u16 = (uint16_t)val[0] | ((uint16_t)val[1] << 8);
-            const char *fp = uuid16_fingerprint(u16);
-            if (fp && !fallback) fallback = fp;
-            if (!fallback && vlen > 2 && has_bytes_ci(val + 2, (uint8_t)(vlen - 2), "BWCDEVICE")) {
-                fallback = "Axon Bodycam";
+            set_fallback(&fallback, uuid16_fingerprint(u16));
+            if (vlen > 2) {
+                set_fallback(&fallback, payload_surv_hint(val + 2, (uint8_t)(vlen - 2)));
             }
         } else if (type == 0xFF && vlen >= 2) {
             uint16_t cid = (uint16_t)val[0] | ((uint16_t)val[1] << 8);
             if (cid == 0x004C) {
-                const char *ap = apple_continuity_label(val, vlen);
-                if (!fallback) fallback = ap;
+                set_fallback(&fallback, apple_continuity_label(val, vlen));
             } else {
-                const char *mf = mfr_fingerprint(cid);
-                if (mf && !fallback) fallback = mf;
-                if (!fallback && vlen > 2 && has_bytes_ci(val + 2, (uint8_t)(vlen - 2), "BWCDEVICE")) {
-                    fallback = "Axon Bodycam";
+                set_fallback(&fallback, mfr_fingerprint(cid));
+                if (vlen > 2) {
+                    set_fallback(&fallback, payload_surv_hint(val + 2, (uint8_t)(vlen - 2)));
                 }
             }
         }
@@ -502,13 +535,7 @@ static void parse_adv_payload(const uint8_t *data, uint8_t len,
         i += (uint16_t)(1U + flen);
     }
 
-    bool fb_is_surv = (fallback != NULL) && (
-        strcmp(fallback, "Flock ALPR BLE") == 0 ||
-        strcmp(fallback, "Flock Raven") == 0 ||
-        strcmp(fallback, "Axon Signal") == 0 ||
-        strcmp(fallback, "Axon Bodycam") == 0 ||
-        strcmp(fallback, "Flock Penguin") == 0
-    );
+    bool fb_is_surv = is_surv_label(fallback);
     bool name_is_surv = local_name[0] && (
         has_bytes_ci((const uint8_t *)local_name, (uint8_t)strlen(local_name), "flock") ||
         has_bytes_ci((const uint8_t *)local_name, (uint8_t)strlen(local_name), "raven") ||
@@ -517,6 +544,7 @@ static void parse_adv_payload(const uint8_t *data, uint8_t len,
         has_bytes_ci((const uint8_t *)local_name, (uint8_t)strlen(local_name), "bwcdevice") ||
         has_bytes_ci((const uint8_t *)local_name, (uint8_t)strlen(local_name), "taser")
     );
+    *out_is_surv = (fb_is_surv || name_is_surv);
 
     if (fb_is_surv && !name_is_surv) {
         snprintf(out_name, out_sz, "%s", fallback);
@@ -585,9 +613,10 @@ static void process_pkt(const ble_raw_pkt_t *p)
     if (p->is_ext) s_ext_pkts++;
 
     bool matter = false;
+    bool is_surv = false;
     bool has_local_name = false;
     char parsed_name[33] = {0};
-    parse_adv_payload(p->data, p->len, &matter, &has_local_name, parsed_name, sizeof(parsed_name));
+    parse_adv_payload(p->data, p->len, &matter, &is_surv, &has_local_name, parsed_name, sizeof(parsed_name));
 
     bool is_new = false;
     ble_cache_entry_t *e = cache_lookup_or_alloc(p->addr, now, &is_new);
@@ -598,6 +627,7 @@ static void process_pkt(const ble_raw_pkt_t *p)
         if (matter) s_matter_devs++;
         e->rssi = p->rssi;
         e->matter = matter;
+        e->is_surv = is_surv;
         e->coded = coded;
         e->has_local_name = has_local_name;
         snprintf(e->name, sizeof(e->name), "%s", parsed_name);
@@ -613,7 +643,14 @@ static void process_pkt(const ble_raw_pkt_t *p)
             e->coded = true;
             upgraded = true;
         }
-        if (has_local_name && parsed_name[0] && (!e->has_local_name || strcmp(e->name, parsed_name) != 0)) {
+        if (is_surv && !e->is_surv && parsed_name[0]) {
+            e->is_surv = true;
+            if (has_local_name) e->has_local_name = true;
+            snprintf(e->name, sizeof(e->name), "%s", parsed_name);
+            upgraded = true;
+        } else if (has_local_name && parsed_name[0] &&
+                   (!e->is_surv || is_surv) &&
+                   (!e->has_local_name || strcmp(e->name, parsed_name) != 0)) {
             e->has_local_name = true;
             snprintf(e->name, sizeof(e->name), "%s", parsed_name);
             upgraded = true;

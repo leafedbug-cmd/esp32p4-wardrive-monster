@@ -14,6 +14,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_serial_slave_link/essl_sdio.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -44,6 +45,7 @@ static const char *TAG = "c6_sdio";
 
 static essl_handle_t     s_essl;
 static volatile uint32_t s_rx_frames;
+static volatile int64_t  s_last_seen_us;
 static volatile bool     s_paused;
 static uint8_t           s_type_logs[256];
 static uint8_t           s_last_ch;
@@ -59,6 +61,7 @@ static void handle_frame(uint8_t type, uint8_t src, uint8_t flags, uint16_t seq,
 {
     (void)src;
     s_rx_frames++;
+    s_last_seen_us = esp_timer_get_time();
 
     /* New dedicated C6 ESP-NOW hub frames */
     if (type == C6_MSG_HUB_HB) {
@@ -401,6 +404,13 @@ esp_err_t c6_sdio_start(void)
     xTaskCreatePinnedToCore(c6_sdio_rx_task, "c6_sdio", 6144, NULL, 3, NULL, 0);
     ESP_LOGI(TAG, "C6 direct SDIO up on Slot 1 @ 40 MHz (essl)");
     return ESP_OK;
+}
+
+bool c6_sdio_online(void)
+{
+    int64_t last = s_last_seen_us;
+    if (last == 0) return false;
+    return (esp_timer_get_time() - last) < 15000000LL;
 }
 
 uint32_t c6_sdio_rx_frames(void)

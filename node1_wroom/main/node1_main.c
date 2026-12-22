@@ -52,13 +52,13 @@ static const char *TAG = "node1";
 #define OBS_CACHE_SIZE     256U
 #define OBS_Q_LEN          96U
 #define SCAN_REC_MAX       32U
-#define REFRESH_MS         2500U
+#define REFRESH_MS         5000U
 #define BLE_WINDOW_MS      650U
 #define HUB_TIMEOUT_US     5000000LL
-#define MAX_UNICAST_FAILS  6U
+#define MAX_UNICAST_FAILS  12U
 
 static const uint8_t CHANNELS_2G[] = {
-    1, 6, 11, 2, 7, 12, 3, 8, 13, 4, 9, 5, 10
+    1, 6, 11, 2, 7, 3, 8, 4, 9, 5, 10
 };
 #define NUM_CH_2G (sizeof(CHANNELS_2G) / sizeof(CHANNELS_2G[0]))
 
@@ -253,7 +253,7 @@ static void on_espnow_recv(const esp_now_recv_info_t *info, const uint8_t *data,
             (void)esp_now_add_peer(&peer);
         }
         s_hub_locked = true;
-        ESP_LOGI(TAG, "Locked to C6 hub %02X:%02X:%02X:%02X:%02X:%02X (ch %u)",
+        ESP_LOGI(TAG, "Locked to 2G hub %02X:%02X:%02X:%02X:%02X:%02X (ch %u)",
                  s_hub_mac[0], s_hub_mac[1], s_hub_mac[2],
                  s_hub_mac[3], s_hub_mac[4], s_hub_mac[5],
                  (unsigned)b.hub_channel);
@@ -276,7 +276,7 @@ static bool espnow_send_sync(const uint8_t *pkt, size_t len)
         if (s_last_tx_ok) {
             s_unicast_fails = 0;
         } else if (++s_unicast_fails >= MAX_UNICAST_FAILS) {
-            ESP_LOGW(TAG, "Unicast failed %u times — re-discovering C6 hub",
+            ESP_LOGW(TAG, "Unicast failed %u times — re-discovering 2G hub",
                      (unsigned)s_unicast_fails);
             s_hub_locked = false;
             s_unicast_fails = 0;

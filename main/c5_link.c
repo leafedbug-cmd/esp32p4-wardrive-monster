@@ -12,6 +12,8 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "node_fleet.h"
+#include "node_proto.h"
 #include "wardrive.h"
 
 static const char *TAG = "c5_link";
@@ -106,6 +108,87 @@ static void handle_line(char *line)
         return;
     }
 
+    if (strncmp(line, "HUB,", 4) == 0) {
+        /* HUB,<up_s>,<rx_pkts>,<obs_fwd>,<hub_ch>,<active_mask>,<12HEX-MAC> */
+        char *f[7];
+        if (split_csv(line, f, 7) >= 7) {
+            c6_hub_hb_t hb;
+            memset(&hb, 0, sizeof(hb));
+            hb.uptime_s          = (uint32_t)strtoul(f[1], NULL, 10);
+            hb.espnow_rx_pkts    = (uint32_t)strtoul(f[2], NULL, 10);
+            hb.obs_forwarded     = (uint32_t)strtoul(f[3], NULL, 10);
+            hb.hub_channel       = (uint8_t)atoi(f[4]);
+            hb.active_nodes_mask = (uint8_t)atoi(f[5]);
+            (void)parse_mac12(f[6], hb.hub_mac);
+            node_fleet_on_hub_hb(&hb);
+            note_seen();
+        }
+        return;
+    }
+
+    if (strncmp(line, "NHB,", 4) == 0) {
+        /* NHB,<node_id>,<link_rssi>,<cur_ch>,<up_s>,<wifi_aps>,<ble_devs>,<sweeps>,<tx_pkts>,<drops>,<12HEX-MAC> */
+        char *f[11];
+        if (split_csv(line, f, 11) >= 11) {
+            c6_node_hb_t nhb;
+            memset(&nhb, 0, sizeof(nhb));
+            nhb.node_id   = (uint8_t)atoi(f[1]);
+            if (nhb.node_id < 1 || nhb.node_id > WN_MAX_NODES) return;
+            nhb.link_rssi = (int8_t)atoi(f[2]);
+            nhb.cur_ch    = (uint8_t)atoi(f[3]);
+            nhb.uptime_s  = (uint32_t)strtoul(f[4], NULL, 10);
+            nhb.wifi_aps  = (uint32_t)strtoul(f[5], NULL, 10);
+            nhb.ble_devs  = (uint32_t)strtoul(f[6], NULL, 10);
+            nhb.sweeps    = (uint32_t)strtoul(f[7], NULL, 10);
+            nhb.tx_pkts   = (uint32_t)strtoul(f[8], NULL, 10);
+            nhb.drops     = (uint32_t)strtoul(f[9], NULL, 10);
+            (void)parse_mac12(f[10], nhb.node_mac);
+            if (node_fleet_on_node_hb(&nhb)) {
+                wardrive_note_sweep();
+            }
+            note_seen();
+        }
+        return;
+    }
+
+    if (strncmp(line, "NOBS,", 5) == 0) {
+        /* NOBS,<node_id>,<link_rssi>,<kind>,<auth>,<ch>,<obs_rssi>,<flags>,<12HEX-ADDR>,<name> */
+        char *f[10];
+        int n = split_csv(line, f, 10);
+        if (n >= 9) {
+            int node_id_i  = atoi(f[1]);
+            int link_rssi_i = atoi(f[2]);
+            int kind_i     = atoi(f[3]);
+            int auth_i     = atoi(f[4]);
+            int ch_i       = atoi(f[5]);
+            int obs_rssi_i = atoi(f[6]);
+            if (node_id_i < 1 || node_id_i > (int)WN_MAX_NODES ||
+                kind_i < 0 || kind_i > (int)WN_OBS_BLE ||
+                ch_i < 0 || ch_i > 177 ||
+                obs_rssi_i > 0 || obs_rssi_i < -127) {
+                return;
+            }
+            uint8_t node_id   = (uint8_t)node_id_i;
+            int8_t  link_rssi = (int8_t)link_rssi_i;
+            uint8_t kind      = (uint8_t)kind_i;
+            uint8_t auth      = (uint8_t)auth_i;
+            uint8_t ch        = (uint8_t)ch_i;
+            int8_t  obs_rssi  = (int8_t)obs_rssi_i;
+            uint8_t addr[6];
+            if (parse_mac12(f[8], addr)) {
+                const char *name = (n >= 10) ? f[9] : "";
+                node_fleet_on_node_obs(node_id, link_rssi, kind);
+                if (kind == WN_OBS_WIFI) {
+                    wardrive_log_wifi_src(node_id, addr, name, auth, ch, obs_rssi);
+                } else if (kind == WN_OBS_BLE) {
+                    wardrive_log_ble_src(node_id, addr, name, obs_rssi, false);
+                }
+                note_seen();
+            }
+        }
+        return;
+    }
+
     /* Matter/BLE (B,) and Thread/802.15.4 (Z,) intentionally removed from C5. */
 }
 
@@ -113,7 +196,7 @@ static void c5_link_task(void *arg)
 {
     (void)arg;
     uint8_t    buf[256];
-    char       line[160];
+    char       line[224];
     size_t     li = 0;
     gpio_num_t active_rx = C5_PIN_RX;
     int64_t    last_switch_us = esp_timer_get_time();

@@ -1,6 +1,6 @@
 idf_component_register(
     SRCS "c5_coprocessor.c"
-    INCLUDE_DIRS "."
+    INCLUDE_DIRS "." "../../shared"
     REQUIRES
         esp_wifi
         esp_netif

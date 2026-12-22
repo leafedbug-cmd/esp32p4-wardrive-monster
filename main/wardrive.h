@@ -132,6 +132,10 @@ void wardrive_rssi_hist(uint16_t out[WARDRIVE_RSSI_BINS]);
 void wardrive_set_position(double lat, double lon, double alt_m,
                            double hdop_m, bool valid);
 
+/* Sets the GPS UTC clock anchor from NMEA RMC date+time so CSV FirstSeen rows
+ * carry real UTC timestamps instead of the boot-relative 2000-01-01 fallback. */
+void wardrive_set_utc(int year, int month, int day, int hour, int min, int sec);
+
 /* True once a valid GPS fix has been set, for the status screen. */
 bool wardrive_has_fix(void);
 

@@ -347,13 +347,18 @@ surv_kind_t oui_classify_surveillance(const uint8_t mac[6], const char *name, bo
             has_ci(name, "fs ext battery")) {
             return SURV_FLOCK;
         }
+        /* Check Axon Fleet / Signal Vehicle before generic "axon" so in-car
+         * hubs classify as SURV_FLEET while bodycams/TASERs stay SURV_AXON. */
+        if (has_ci(name, "axon fleet") || has_ci(name, "signal vehicle")) {
+            return SURV_FLEET;
+        }
         if (has_ci(name, "axon") || has_ci(name, "taser") ||
             has_ci(name, "bwcdevice") || has_ci(name, "signal sidearm")) {
             return SURV_AXON;
         }
         if (has_ci(name, "watchguard") || has_ci(name, "vigilant") ||
             has_ci(name, "elsag") || has_ci(name, "cradlepoint") ||
-            has_ci(name, "verkada") || has_ci(name, "sierra wireless") ||
+            has_ci(name, "sierra wireless") ||
             has_ci(name, "airlink") || has_ci(name, "mp70") ||
             has_ci(name, "xr80") || has_ci(name, "xr90") ||
             has_ci(name, "getac") || has_ci(name, "whelen") ||
@@ -364,7 +369,7 @@ surv_kind_t oui_classify_surveillance(const uint8_t mac[6], const char *name, bo
             has_ci(name, "ambulance") || has_ci(name, "paramedic") ||
             has_ci(name, "firedept") || has_ci(name, "fire-dept") ||
             has_ci(name, "ems-") || has_ci(name, "medic-") ||
-            has_ci(name, "axon fleet") || has_ci(name, "motorola m500") ||
+            has_ci(name, "motorola m500") ||
             has_ci(name, "in-car")) {
             return SURV_FLEET;
         }
@@ -373,12 +378,17 @@ surv_kind_t oui_classify_surveillance(const uint8_t mac[6], const char *name, bo
     const char *v = oui_lookup(mac, name);
     if (strcmp(v, "Flock Safety") == 0) return SURV_FLOCK;
     if (strcmp(v, "Flock Falcon") == 0) return !is_ble ? SURV_FLOCK : SURV_NONE;
-    if (strcmp(v, "Axon Ent.") == 0)    return SURV_AXON;
-    if (strcmp(v, "WatchGuard") == 0 || strcmp(v, "Cradlepoint") == 0 ||
-        strcmp(v, "Verkada") == 0 || strcmp(v, "Sierra Wireless") == 0) {
+    if (strcmp(v, "Axon Ent.") == 0)    return is_ble ? SURV_AXON : SURV_FLEET;
+    if (strcmp(v, "WatchGuard") == 0) {
         return SURV_FLEET;
     }
     return SURV_NONE;
+}
+
+bool oui_is_commercial_router(const uint8_t mac[6], const char *name)
+{
+    const char *v = oui_lookup(mac, name);
+    return (strcmp(v, "Cradlepoint") == 0 || strcmp(v, "Sierra Wireless") == 0);
 }
 
 const char *oui_surv_label(surv_kind_t k)

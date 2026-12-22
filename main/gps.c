@@ -243,6 +243,25 @@ static void handle_sentence(char *s)
         }
     } else if (strstr(type, "RMC") && n >= 7) {
         s_rmc_cnt++;
+        if (n >= 10 && f[1] && strlen(f[1]) >= 6 && f[9] && strlen(f[9]) >= 6) {
+            const char *t = f[1], *d = f[9];
+            bool digits_ok = true;
+            for (int i = 0; i < 6; i++) {
+                if (t[i] < '0' || t[i] > '9' || d[i] < '0' || d[i] > '9') {
+                    digits_ok = false;
+                    break;
+                }
+            }
+            if (digits_ok) {
+                int hh = (t[0] - '0') * 10 + (t[1] - '0');
+                int mi = (t[2] - '0') * 10 + (t[3] - '0');
+                int ss = (t[4] - '0') * 10 + (t[5] - '0');
+                int dd = (d[0] - '0') * 10 + (d[1] - '0');
+                int mm = (d[2] - '0') * 10 + (d[3] - '0');
+                int yy = (d[4] - '0') * 10 + (d[5] - '0');
+                wardrive_set_utc(2000 + yy, mm, dd, hh, mi, ss);
+            }
+        }
         bool valid = (f[2] && f[2][0] == 'A' &&
                       f[3] && f[3][0] && f[4] && f[4][0] &&
                       f[5] && f[5][0] && f[6] && f[6][0]);
