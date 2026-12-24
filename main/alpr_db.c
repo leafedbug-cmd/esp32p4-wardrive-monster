@@ -69,6 +69,7 @@ const char *alpr_brand_name(uint8_t brand)
     case ALPR_BRAND_RAVEN:    return "RAVEN SENSOR";
     case ALPR_BRAND_MOTOROLA: return "MOTOROLA ALPR";
     case ALPR_BRAND_VIGILANT: return "VIGILANT ALPR";
+    case ALPR_BRAND_AXON:     return "AXON OUTPOST";
     default:                  return "ALPR CAM";
     }
 }

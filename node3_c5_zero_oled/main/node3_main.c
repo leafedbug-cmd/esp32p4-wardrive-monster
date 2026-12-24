@@ -472,21 +472,75 @@ static void send_node_hb(void)
 
 /* ---- Passive NimBLE 5 observer ------------------------------------------ */
 
+static const char *surv_ble_uuid16(uint16_t u)
+{
+    if (u >= 0x3100U && u <= 0x35FFU) return "Flock Raven";
+    if (u == 0xFC81U) return "Axon Bodycam";
+    if (u == 0xFE6BU || u == 0xFE6CU) return "Axon Signal";
+    return NULL;
+}
+
+static const char *surv_ble_uuid128(const uint8_t u[16])
+{
+    static const uint8_t k_flock128[16] = {
+        0x6F, 0x2E, 0x17, 0xDF, 0x14, 0x18, 0xE5, 0x9F,
+        0xA8, 0x46, 0x32, 0x95, 0x38, 0xBB, 0xCC, 0xE8
+    };
+    if (memcmp(u, k_flock128, 16) == 0) return "Flock ALPR BLE";
+    uint16_t s16 = (uint16_t)u[12] | ((uint16_t)u[13] << 8);
+    uint16_t h16 = (uint16_t)u[14] | ((uint16_t)u[15] << 8);
+    if (h16 == 0x0000U) return surv_ble_uuid16(s16);
+    return NULL;
+}
+
 static void name_from_adv(const uint8_t *data, uint8_t len, char out[33], uint8_t *out_len)
 {
     out[0] = '\0';
     *out_len = 0;
+    const char *surv_fb = NULL;
     int i = 0;
     while (i + 1 < len) {
         uint8_t flen = data[i];
         if (flen == 0 || i + 1 + flen > len) break;
         uint8_t type = data[i + 1];
-        if (type == 0x08 || type == 0x09) {
-            uint8_t n = flen - 1;
-            sanitize_name(&data[i + 2], n, out, out_len);
-            return;
+        const uint8_t *val = &data[i + 2];
+        uint8_t vlen = flen - 1;
+        if ((type == 0x08 || type == 0x09) && vlen > 0) {
+            sanitize_name(val, vlen, out, out_len);
+            if (*out_len == 10) {
+                bool digits = true;
+                for (int k = 0; k < 10; k++) {
+                    if (out[k] < '0' || out[k] > '9') { digits = false; break; }
+                }
+                if (digits) {
+                    char tmp[33];
+                    snprintf(tmp, sizeof(tmp), "Penguin-%.10s", out);
+                    snprintf(out, 33, "%s", tmp);
+                    *out_len = (uint8_t)strlen(out);
+                }
+            }
+        } else if (type == 0x02 || type == 0x03) {
+            for (uint8_t j = 0; j + 1 < vlen && !surv_fb; j += 2) {
+                surv_fb = surv_ble_uuid16((uint16_t)val[j] | ((uint16_t)val[j + 1] << 8));
+            }
+        } else if (type == 0x16 && vlen >= 2 && !surv_fb) {
+            surv_fb = surv_ble_uuid16((uint16_t)val[0] | ((uint16_t)val[1] << 8));
+        } else if ((type == 0x06 || type == 0x07) && !surv_fb) {
+            for (uint8_t j = 0; j + 15 < vlen && !surv_fb; j += 16) {
+                surv_fb = surv_ble_uuid128(&val[j]);
+            }
+        } else if (type == 0x21 && vlen >= 16 && !surv_fb) {
+            surv_fb = surv_ble_uuid128(val);
+        } else if (type == 0xFF && vlen >= 2 && !surv_fb) {
+            uint16_t cid = (uint16_t)val[0] | ((uint16_t)val[1] << 8);
+            if (cid == 0x034DU || cid == 0x0261U) surv_fb = "Axon Signal";
+            else if (cid == 0x09C8U)              surv_fb = "Flock Penguin";
         }
         i += 1 + flen;
+    }
+    if (surv_fb && *out_len == 0) {
+        snprintf(out, 33, "%s", surv_fb);
+        *out_len = (uint8_t)strlen(out);
     }
 }
 

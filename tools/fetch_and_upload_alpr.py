@@ -32,6 +32,7 @@ BRAND_RAVEN = 2
 BRAND_MOTOROLA = 3
 BRAND_VIGILANT = 4
 BRAND_ALPR = 5
+BRAND_AXON = 6
 
 
 def classify_brand(props: dict) -> int:
@@ -41,6 +42,8 @@ def classify_brand(props: dict) -> int:
     ).lower()
     if "raven" in text or "shotspotter" in text or "soundthinking" in text:
         return BRAND_RAVEN
+    if "axon" in text or "taser" in text:
+        return BRAND_AXON
     if "flock" in text:
         return BRAND_FLOCK
     if "vigilant" in text:
@@ -64,13 +67,13 @@ def print_blob_summary(label: str, path: str, blob: bytes) -> None:
     magic, version, rec_size, count, _ = struct.unpack("<IHHII", blob[:16])
     if magic != ALPR_MAGIC or version != ALPR_VERSION or rec_size != 12:
         raise ValueError(f"Invalid ALPR binary header in {path}")
-    counts = {b: 0 for b in range(1, 6)}
+    counts = {b: 0 for b in range(1, 7)}
     for i in range(count):
         b = blob[16 + i * 12 + 10]
         counts[b] = counts.get(b, 0) + 1
     print(
         f"{label} {path}: {count} unique POIs ({len(blob) / 1024:.1f} KiB, "
-        f"Flock={counts[1]}, Raven={counts[2]}, Moto={counts[3]}, Vig={counts[4]}, Other={counts[5]})",
+        f"Flock={counts[1]}, Raven={counts[2]}, Moto={counts[3]}, Vig={counts[4]}, Axon={counts[6]}, Other={counts[5]})",
         flush=True,
     )
 

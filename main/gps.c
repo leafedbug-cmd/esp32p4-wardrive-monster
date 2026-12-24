@@ -25,6 +25,12 @@ typedef struct {
     uint8_t sig_acc;
     uint8_t max_snr_cur;
     uint8_t max_snr_acc;
+    uint8_t sat_n_acc;
+    uint8_t sat_n_cur;
+    uint8_t prn_acc[8];
+    uint8_t snr_acc[8];
+    uint8_t prn_cur[8];
+    uint8_t snr_cur[8];
     int64_t last_us;
 } gsv_slot_t;
 
@@ -41,6 +47,10 @@ static volatile uint32_t s_txt_cnt;
 static volatile uint32_t s_bad_cksum;
 static volatile uint8_t  s_gga_fix_qual;
 static volatile uint8_t  s_sats_tracked;
+static volatile double   s_last_hdop;
+static volatile double   s_last_alt;
+static volatile double   s_last_lat;
+static volatile double   s_last_lon;
 static volatile int      s_active_pin = GPS_PIN_RX;
 static volatile int      s_active_baud = GPS_BAUD;
 
@@ -168,11 +178,15 @@ static void handle_sentence(char *s)
         }
         last_hdop = (f[8] && *f[8]) ? atof(f[8]) : last_hdop;
         last_alt  = (f[9] && *f[9]) ? atof(f[9]) : last_alt;
+        s_last_hdop = last_hdop;
+        s_last_alt  = last_alt;
 
         if (qual >= 1 && f[2] && f[2][0] && f[3] && f[3][0] &&
             f[4] && f[4][0] && f[5] && f[5][0]) {
             double lat = nmea_coord(f[2], f[3][0]);
             double lon = nmea_coord(f[4], f[5][0]);
+            s_last_lat = lat;
+            s_last_lon = lon;
             s_last_gga_fix_us = now;
             wardrive_set_position(lat, lon, last_alt, last_hdop, true);
             note_fix_acquired(lat, lon, last_hdop, "GGA");
@@ -196,14 +210,21 @@ static void handle_sentence(char *s)
             if (msg_num <= 1) {
                 sl->sig_acc = 0;
                 sl->max_snr_acc = 0;
+                sl->sat_n_acc = 0;
             }
-            for (int idx = 7; idx < n; idx += 4) {
-                if (f[idx] && *f[idx]) {
-                    int snr = atoi(f[idx]);
-                    if (snr > 0 && snr <= 99) {
-                        if (sl->sig_acc < 99) sl->sig_acc++;
-                        if ((uint8_t)snr > sl->max_snr_acc) sl->max_snr_acc = (uint8_t)snr;
-                    }
+            for (int idx = 4; idx + 3 < n; idx += 4) {
+                int prn = (f[idx] && *f[idx]) ? atoi(f[idx]) : 0;
+                int snr = (f[idx + 3] && *f[idx + 3]) ? atoi(f[idx + 3]) : 0;
+                if (snr < 0) snr = 0;
+                if (snr > 99) snr = 99;
+                if (snr > 0) {
+                    if (sl->sig_acc < 99) sl->sig_acc++;
+                    if ((uint8_t)snr > sl->max_snr_acc) sl->max_snr_acc = (uint8_t)snr;
+                }
+                if ((prn > 0 || snr > 0) && sl->sat_n_acc < 8) {
+                    sl->prn_acc[sl->sat_n_acc] = (uint8_t)(prn > 255 ? 255 : (prn < 0 ? 0 : prn));
+                    sl->snr_acc[sl->sat_n_acc] = (uint8_t)snr;
+                    sl->sat_n_acc++;
                 }
             }
             if (sl->max_snr_acc > sl->max_snr_cur) {
@@ -212,6 +233,9 @@ static void handle_sentence(char *s)
             if (msg_num >= total_msgs || total_msgs <= 1) {
                 sl->sig_cur = sl->sig_acc;
                 sl->max_snr_cur = sl->max_snr_acc;
+                sl->sat_n_cur = sl->sat_n_acc;
+                memcpy(sl->prn_cur, sl->prn_acc, sl->sat_n_acc);
+                memcpy(sl->snr_cur, sl->snr_acc, sl->sat_n_acc);
             }
             portEXIT_CRITICAL(&s_mux);
         }
@@ -268,6 +292,8 @@ static void handle_sentence(char *s)
         if (valid) {
             double lat = nmea_coord(f[3], f[4][0]);
             double lon = nmea_coord(f[5], f[6][0]);
+            s_last_lat = lat;
+            s_last_lon = lon;
             s_last_rmc_fix_us = now;
             wardrive_set_position(lat, lon, last_alt, last_hdop, true);
             note_fix_acquired(lat, lon, last_hdop, "RMC");
@@ -441,7 +467,49 @@ void gps_get_diag(gps_diag_t *out)
     out->bad_cksum    = s_bad_cksum;
     out->fix_qual     = s_gga_fix_qual;
     out->sats_tracked = s_sats_tracked;
+    out->hdop         = s_last_hdop;
+    out->alt_m        = s_last_alt;
+    out->lat          = s_last_lat;
+    out->lon          = s_last_lon;
     gsv_totals(&out->sats_in_view, &out->sats_with_snr, &out->max_snr);
+
+    static const char k_sys_ch[GPS_GSV_SLOTS] = { 'G', 'B', 'R', 'E', 'N' };
+    int64_t now = esp_timer_get_time();
+    uint8_t cand_prn[40];
+    uint8_t cand_snr[40];
+    char    cand_sys[40];
+    uint8_t cand_n = 0;
+
+    portENTER_CRITICAL(&s_mux);
+    for (int i = 0; i < GPS_GSV_SLOTS; i++) {
+        if (s_gsv[i].last_us > 0 && (now - s_gsv[i].last_us) <= GPS_GSV_EXPIRE_US) {
+            for (uint8_t k = 0; k < s_gsv[i].sat_n_cur && cand_n < 40; k++) {
+                cand_prn[cand_n] = s_gsv[i].prn_cur[k];
+                cand_snr[cand_n] = s_gsv[i].snr_cur[k];
+                cand_sys[cand_n] = k_sys_ch[i];
+                cand_n++;
+            }
+        }
+    }
+    portEXIT_CRITICAL(&s_mux);
+
+    /* Sort strongest SNR first so the top 12 bars show best visible satellites */
+    for (uint8_t a = 0; a < cand_n; a++) {
+        for (uint8_t b = (uint8_t)(a + 1); b < cand_n; b++) {
+            if (cand_snr[b] > cand_snr[a]) {
+                uint8_t tp = cand_prn[a]; cand_prn[a] = cand_prn[b]; cand_prn[b] = tp;
+                uint8_t ts = cand_snr[a]; cand_snr[a] = cand_snr[b]; cand_snr[b] = ts;
+                char    tc = cand_sys[a]; cand_sys[a] = cand_sys[b]; cand_sys[b] = tc;
+            }
+        }
+    }
+    out->sat_cnt = cand_n > 12 ? 12 : cand_n;
+    for (uint8_t i = 0; i < out->sat_cnt; i++) {
+        out->sat_prn[i] = cand_prn[i];
+        out->sat_snr[i] = cand_snr[i];
+        out->sat_sys[i] = cand_sys[i];
+    }
+
     gps_antenna_status(out->antenna, sizeof(out->antenna));
 }
 

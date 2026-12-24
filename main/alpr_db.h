@@ -10,6 +10,7 @@
 #define ALPR_BRAND_MOTOROLA 3
 #define ALPR_BRAND_VIGILANT 4
 #define ALPR_BRAND_ALPR     5
+#define ALPR_BRAND_AXON     6
 
 typedef struct {
     bool     valid;

@@ -243,6 +243,7 @@ static const oui_entry_t s_ouis[] = {
     { 0xD03745, "TP-Link" },
     { 0xD03957, "Flock Safety" },
     { 0xD073D5, "LIFX" },
+    { 0xD411D6, "ShotSpotter" },
     { 0xD4351D, "Technicolor" },
     { 0xD46E0E, "TP-Link" },
     { 0xD48AFC, "GoPro" },
@@ -326,7 +327,8 @@ const char *oui_lookup(const uint8_t mac[6], const char *name)
         if (has_ci(name, "gopro"))                              return "GoPro";
         if (has_ci(name, "axon") || has_ci(name, "taser") ||
             has_ci(name, "bwcdevice"))                          return "Axon Ent.";
-        if (has_ci(name, "raven"))                              return "Flock Raven";
+        if (has_ci(name, "raven") || has_ci(name, "shotspotter") ||
+            has_ci(name, "soundthinking"))                      return "ShotSpotter";
         if (has_ci(name, "flock") || has_ci(name, "penguin"))   return "Flock Safety";
         if (has_ci(name, "airtag") || has_ci(name, "iphone") ||
             has_ci(name, "ipad")   || has_ci(name, "macbook"))  return "Apple";
@@ -336,19 +338,35 @@ const char *oui_lookup(const uint8_t mac[6], const char *name)
     return "Unknown OUI";
 }
 
+static bool is_consumer_non_surv_name(const char *name)
+{
+    if (!name || !name[0]) return false;
+    return has_ci(name, "clickshare") ||
+           has_ci(name, "land cruiser") ||
+           has_ci(name, "fj cruiser") ||
+           has_ci(name, "pt cruiser") ||
+           has_ci(name, "wfh") ||
+           has_ci(name, "guest") ||
+           has_ci(name, "xfinity") ||
+           has_ci(name, "roku") ||
+           has_ci(name, "carplay");
+}
+
 surv_kind_t oui_classify_surveillance(const uint8_t mac[6], const char *name, bool is_ble)
 {
     if (name && name[0]) {
-        if (has_ci(name, "raven") || has_ci(name, "shotspotter") ||
-            has_ci(name, "soundthinking")) {
+        if (has_ci(name, "flock raven") || has_ci(name, "shotspotter") ||
+            has_ci(name, "soundthinking") ||
+            (has_ci(name, "raven") && !is_consumer_non_surv_name(name))) {
             return SURV_RAVEN;
         }
         if (has_ci(name, "flock") || has_ci(name, "penguin") ||
-            has_ci(name, "fs ext battery")) {
+            has_ci(name, "fs ext battery") || has_ci(name, "fsext")) {
             return SURV_FLOCK;
         }
-        /* Check Axon Fleet / Signal Vehicle before generic "axon" so in-car
-         * hubs classify as SURV_FLEET while bodycams/TASERs stay SURV_AXON. */
+        /* Check Axon Fleet / Signal Vehicle before generic "axon" so explicit
+         * in-car SSIDs classify as SURV_FLEET while 00:25:DF / bodycams / TASERs
+         * light up SURV_AXON. */
         if (has_ci(name, "axon fleet") || has_ci(name, "signal vehicle")) {
             return SURV_FLEET;
         }
@@ -356,29 +374,37 @@ surv_kind_t oui_classify_surveillance(const uint8_t mac[6], const char *name, bo
             has_ci(name, "bwcdevice") || has_ci(name, "signal sidearm")) {
             return SURV_AXON;
         }
-        if (has_ci(name, "watchguard") || has_ci(name, "vigilant") ||
-            has_ci(name, "elsag") || has_ci(name, "cradlepoint") ||
-            has_ci(name, "sierra wireless") ||
-            has_ci(name, "airlink") || has_ci(name, "mp70") ||
-            has_ci(name, "xr80") || has_ci(name, "xr90") ||
-            has_ci(name, "getac") || has_ci(name, "whelen") ||
-            has_ci(name, "fedsig") || has_ci(name, "federal signal") ||
-            has_ci(name, "rocketiot") || has_ci(name, "firstnet") ||
-            has_ci(name, "police") || has_ci(name, "sheriff") ||
-            has_ci(name, "patrol") || has_ci(name, "cruiser") ||
-            has_ci(name, "ambulance") || has_ci(name, "paramedic") ||
-            has_ci(name, "firedept") || has_ci(name, "fire-dept") ||
-            has_ci(name, "ems-") || has_ci(name, "medic-") ||
-            has_ci(name, "motorola m500") ||
-            has_ci(name, "in-car")) {
+        if (!is_consumer_non_surv_name(name) &&
+            (has_ci(name, "watchguard") || has_ci(name, "vigilant") ||
+             has_ci(name, "elsag") || has_ci(name, "cradlepoint") ||
+             has_ci(name, "sierra wireless") ||
+             has_ci(name, "airlink") || has_ci(name, "mp70") ||
+             has_ci(name, "xr80") || has_ci(name, "xr90") ||
+             has_ci(name, "getac") || has_ci(name, "whelen") ||
+             has_ci(name, "fedsig") || has_ci(name, "federal signal") ||
+             has_ci(name, "rocketiot") || has_ci(name, "firstnet") ||
+             has_ci(name, "police") || has_ci(name, "sheriff") ||
+             has_ci(name, "patrol") || has_ci(name, "cruiser") ||
+             has_ci(name, "ambulance") || has_ci(name, "paramedic") ||
+             has_ci(name, "firedept") || has_ci(name, "fire-dept") ||
+             has_ci(name, "ems-") || has_ci(name, "medic-") ||
+             has_ci(name, "motorola m500") ||
+             has_ci(name, "in-car"))) {
             return SURV_FLEET;
         }
     }
 
     const char *v = oui_lookup(mac, name);
-    if (strcmp(v, "Flock Safety") == 0) return SURV_FLOCK;
-    if (strcmp(v, "Flock Falcon") == 0) return !is_ble ? SURV_FLOCK : SURV_NONE;
-    if (strcmp(v, "Axon Ent.") == 0)    return is_ble ? SURV_AXON : SURV_FLEET;
+    if (strcmp(v, "ShotSpotter") == 0)  return SURV_RAVEN;
+    if (strcmp(v, "Axon Ent.") == 0)    return SURV_AXON;
+    if (strcmp(v, "Flock Safety") == 0) {
+        if (is_consumer_non_surv_name(name)) return SURV_NONE;
+        return SURV_FLOCK;
+    }
+    if (strcmp(v, "Flock Falcon") == 0) {
+        if (is_ble || is_consumer_non_surv_name(name)) return SURV_NONE;
+        return SURV_FLOCK;
+    }
     if (strcmp(v, "WatchGuard") == 0) {
         return SURV_FLEET;
     }

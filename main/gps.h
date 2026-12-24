@@ -23,6 +23,15 @@ typedef struct {
     uint8_t  sats_in_view;
     uint8_t  sats_with_snr;
     uint8_t  max_snr;
+    double   hdop;
+    double   alt_m;
+    double   lat;
+    double   lon;
+    /* Up to 12 best satellites currently in view (sorted or packed across constellations) */
+    uint8_t  sat_cnt;
+    uint8_t  sat_prn[12];
+    uint8_t  sat_snr[12];
+    char     sat_sys[12]; /* 'G'=GPS, 'B'=BeiDou, 'R'=GLONASS, 'E'=Galileo, 'N'=GNSS */
     char     antenna[24];
 } gps_diag_t;
 

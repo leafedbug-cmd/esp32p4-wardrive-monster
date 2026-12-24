@@ -90,13 +90,15 @@ void app_main(void)
         gps_diag_t gd;
         gps_get_diag(&gd);
         node_hub_status_t hub;
-        node_info_t n1, n2, n3;
+        node_info_t n1, n2, n3, n4, n5;
         node_fleet_get_hub(&hub);
         node_fleet_get_node(1, &n1);
         node_fleet_get_node(2, &n2);
         node_fleet_get_node(3, &n3);
+        node_fleet_get_node(4, &n4);
+        node_fleet_get_node(5, &n5);
         uint32_t alerts = sum.open_cnt + sum.wep_cnt + sum.evil_twin_cnt + sum.watchlist_cnt;
-        ESP_LOGI(TAG, "wifi=%lu(5g=%lu) ble=%lu nodes=%lu pps=%lu open=%lu alerts=%lu seen=%lu sweeps=%lu c6=%lu c5hub=%s n1=%s n2=%s n3=%s c5=%s(%luB) nrf=%s(%luB) gps=%s(%usat,%udB,%s,%luB) sd_free=%luMB %s",
+        ESP_LOGI(TAG, "wifi=%lu(5g=%lu) ble=%lu nodes=%lu pps=%lu open=%lu alerts=%lu seen=%lu sweeps=%lu c6=%lu c5hub=%s n1=%s n2=%s n3=%s n4=%s n5=%s c5=%s(%luB) nrf=%s(%luB) gps=%s(%usat,%udB,%s,%luB) sd_free=%luMB %s",
                  (unsigned long)s.wifi_unique, (unsigned long)s.wifi_5g_unique,
                  (unsigned long)s.ble_unique,
                  (unsigned long)sum.total_nodes, (unsigned long)sum.pps,
@@ -107,6 +109,8 @@ void app_main(void)
                  n1.online ? "online" : (n1.ever_seen ? "stale" : "wait"),
                  n2.online ? "online" : (n2.ever_seen ? "stale" : "wait"),
                  n3.online ? "online" : (n3.ever_seen ? "stale" : "wait"),
+                 n4.online ? "online" : (n4.ever_seen ? "stale" : "wait"),
+                 n5.online ? "online" : (n5.ever_seen ? "stale" : "wait"),
                  c5_link_online() ? "online" : "wait",
                  (unsigned long)c5_link_rx_bytes(),
                  nrf_link_online() ? "online" : "wait",

@@ -358,7 +358,9 @@ static const char *uuid16_fingerprint(uint16_t uuid)
     }
     switch (uuid) {
     case 0xFFF6: return "Matter Node";
+    case 0xFC81: return "Axon Bodycam";
     case 0xFE6B: return "Axon Signal";
+    case 0xFE6C: return "Axon Signal";
     case 0x3080:
     case 0x3081:
     case 0x3082: return "Flipper Zero";
@@ -372,6 +374,34 @@ static const char *uuid16_fingerprint(uint16_t uuid)
     case 0xFD3D: return "SwitchBot";
     default:     return NULL;
     }
+}
+
+/* Match 128-bit BLE UUIDs (little-endian wire order):
+ *  - Flock accessory GATT: e8ccbb38-9532-46a8-9fe5-1814df172e6f
+ *  - Raven acoustic gunshot services: 00003100..000035FF-0000-1000-8000-00805f9b34fb
+ *    (Bluetooth Base UUID tail + 16-bit short code in bytes [12..13], or zero-tail custom UUIDs) */
+static const char *uuid128_fingerprint(const uint8_t u[16])
+{
+    static const uint8_t k_flock_uuid128[16] = {
+        0x6F, 0x2E, 0x17, 0xDF, 0x14, 0x18, 0xE5, 0x9F,
+        0xA8, 0x46, 0x32, 0x95, 0x38, 0xBB, 0xCC, 0xE8
+    };
+    static const uint8_t k_bt_base_tail[12] = {
+        0xFB, 0x34, 0x9B, 0x5F, 0x80, 0x00, 0x00, 0x80, 0x00, 0x10, 0x00, 0x00
+    };
+    if (memcmp(u, k_flock_uuid128, 16) == 0) {
+        return "Flock ALPR BLE";
+    }
+    uint16_t hi16 = (uint16_t)u[14] | ((uint16_t)u[15] << 8);
+    uint16_t short16 = (uint16_t)u[12] | ((uint16_t)u[13] << 8);
+    if (memcmp(u, k_bt_base_tail, 12) == 0 && hi16 == 0x0000) {
+        return uuid16_fingerprint(short16);
+    }
+    /* Custom Raven 128-bit UUIDs carrying 000031xx..000035xx in the top 32 bits */
+    if (hi16 == 0x0000 && short16 >= 0x3100 && short16 <= 0x35FF) {
+        return "Flock Raven";
+    }
+    return NULL;
 }
 
 static const char *mfr_fingerprint(uint16_t cid)
@@ -457,12 +487,6 @@ static void parse_adv_payload(const uint8_t *data, uint8_t len,
                               bool *out_has_local_name,
                               char *out_name, size_t out_sz)
 {
-    /* Flock accessory GATT service e8ccbb38-9532-46a8-9fe5-1814df172e6f (LE) */
-    static const uint8_t k_flock_uuid128[16] = {
-        0x6F, 0x2E, 0x17, 0xDF, 0x14, 0x18, 0xE5, 0x9F,
-        0xA8, 0x46, 0x32, 0x95, 0x38, 0xBB, 0xCC, 0xE8
-    };
-
     *out_matter = false;
     *out_is_surv = false;
     *out_has_local_name = false;
@@ -501,15 +525,30 @@ static void parse_adv_payload(const uint8_t *data, uint8_t len,
                 uint16_t u16 = (uint16_t)val[j] | ((uint16_t)val[j + 1] << 8);
                 set_fallback(&fallback, uuid16_fingerprint(u16));
             }
-        } else if (type == 0x06 || type == 0x07) {
-            for (uint8_t j = 0; j + 15 < vlen; j += 16) {
-                if (memcmp(&val[j], k_flock_uuid128, 16) == 0) {
-                    set_fallback(&fallback, "Flock ALPR BLE");
+        } else if (type == 0x04 || type == 0x05) {
+            /* 32-bit Service UUIDs (0x00003100..0x000035FF etc.) */
+            for (uint8_t j = 0; j + 3 < vlen; j += 4) {
+                uint16_t lo16 = (uint16_t)val[j] | ((uint16_t)val[j + 1] << 8);
+                uint16_t hi16 = (uint16_t)val[j + 2] | ((uint16_t)val[j + 3] << 8);
+                if (hi16 == 0x0000) {
+                    set_fallback(&fallback, uuid16_fingerprint(lo16));
                 }
             }
+        } else if (type == 0x06 || type == 0x07) {
+            for (uint8_t j = 0; j + 15 < vlen; j += 16) {
+                set_fallback(&fallback, uuid128_fingerprint(&val[j]));
+            }
+        } else if (type == 0x20 && vlen >= 4) {
+            /* Service Data - 32-bit UUID */
+            uint16_t lo16 = (uint16_t)val[0] | ((uint16_t)val[1] << 8);
+            uint16_t hi16 = (uint16_t)val[2] | ((uint16_t)val[3] << 8);
+            if (hi16 == 0x0000) {
+                set_fallback(&fallback, uuid16_fingerprint(lo16));
+            }
         } else if (type == 0x21 && vlen >= 16) {
-            if (memcmp(val, k_flock_uuid128, 16) == 0) {
-                set_fallback(&fallback, "Flock ALPR BLE");
+            set_fallback(&fallback, uuid128_fingerprint(val));
+            if (vlen > 16) {
+                set_fallback(&fallback, payload_surv_hint(val + 16, (uint8_t)(vlen - 16)));
             }
         } else if (type == 0x16 && vlen >= 2) {
             if (val[0] == MATTER_UUID_LO && val[1] == MATTER_UUID_HI) {
